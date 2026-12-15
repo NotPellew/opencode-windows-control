@@ -142,8 +142,8 @@ class Rig:
     def finish_utterance(self, text: str) -> None:
         """The person stops speaking; the recognizer will return `text`."""
         self.text = text
+        self.ctl.on_utterance(self.heard())  # the listener hands it over before speech ends
         self.ctl.on_speaking(False)
-        self.ctl.on_utterance(self.heard())
 
     def say(self, text: str) -> None:
         self.ctl.on_speaking(True)
@@ -460,7 +460,7 @@ def test_a_permission_is_shown_at_once_when_the_person_is_not_talking(rig, wait_
     assert rig.ctl.permission["id"] == "per_1"
     assert rig.ctl.phase is Phase.APPROVAL
     view = rig.ctl.view()
-    assert "Delete the file" in view.permission
+    assert view.permission == "Delete the file"  # the plugin's summary, verbatim
     assert {"allow", "deny"} <= {b.id for b in view.buttons}
 
 
@@ -690,8 +690,8 @@ def test_partial_speech_never_becomes_a_final_request(make_rig, wait_until, fina
     wait_until(lambda: rig.oc.prompts, what="the provisional prompt")
     assert rig.mode() == "provisional"
     streaming.final_text = final_text  # the recognizer has no final text for the rest
-    rig.ctl.on_speaking(False)
     rig.ctl.on_utterance(rig.heard())
+    rig.ctl.on_speaking(False)
     rig.settle()
     assert len(rig.oc.prompts) == 1  # nothing final was sent
     assert rig.mode() == "stopped"  # the provisional run may not act any further
@@ -769,3 +769,12 @@ def test_a_session_created_after_a_stop_is_not_used(rig, wait_until):
     assert rig.oc.prompts == []
     assert rig.ctl.session_id is None
     assert rig.mode() in (None, "stopped")
+
+
+def test_speech_too_short_for_an_utterance_does_not_hold_approvals_back(rig, wait_until):
+    start_request(rig, wait_until)
+    rig.ctl.on_speaking(True)  # a cough: speech starts ...
+    rig.ask_permission("per_1")
+    assert rig.ctl.permission is None
+    rig.ctl.on_speaking(False)  # ... and ends without an utterance
+    wait_until(lambda: rig.ctl.permission is not None, what="the approval")

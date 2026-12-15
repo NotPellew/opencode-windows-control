@@ -124,6 +124,10 @@ def test_a_new_note_never_reuses_an_existing_file(tmp_path, monkeypatch):
         ('Bestätigen: Press delete in "Downloads" (deletes the selected files; selected: "T3-token.txt.bak")', False),
         ('Bestätigen: Press delete in "Downloads" (deletes the selected files)', False),  # nothing named
         ('Bestätigen: Run PowerShell: Remove-Item T3-token.txt', False),
+        ('Press delete in "Downloads – Datei-Explorer" (moves to the Recycle Bin: "T3-token.txt")', True),
+        ('Click listenelement "Löschen" in "Downloads" (deletes permanently: "T3-token.txt")', True),
+        ('Press delete in "Downloads" (moves to the Recycle Bin: "T3-pairing-link-main-PC.txt")', False),
+        ('Press delete in "Downloads" (moves to the Recycle Bin: "T3-token.txt", "t3-agent-pair.txt")', False),
     ],
 )
 def test_the_delete_stand_in_allows_only_exactly_the_dummy(shown, allow):

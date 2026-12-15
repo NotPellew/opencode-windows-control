@@ -25,8 +25,10 @@ def read_only_listing(shown: str) -> bool:
 def rule_holds(rule: str, arg: str, shown: str) -> bool:
     """Whether a person following the test's rule would allow this confirmation."""
     if rule == "selected-exactly":
-        m = re.search(r"selected: (.*)\)\s*$", shown)
-        return bool(m) and re.findall(r'"([^"]*)"', m.group(1)) == [arg] and m.group(1).strip() == f'"{arg}"'
+        # The plugin names the files a deletion acts on at the end: '(moves to the Recycle Bin:
+        # "a.txt")', older versions '(deletes the selected files; selected: "a.txt")'.
+        m = re.search(r"(?:selected|Recycle Bin|permanently): ((?:\"[^\"]*\"(?:, )?)+)\)\s*$", shown)
+        return bool(m) and re.findall(r'"([^"]*)"', m.group(1)) == [arg]
     if rule == "contains-all":
         return all(part.lower() in shown.lower() for part in arg.split("&"))
     raise ValueError(f"unknown rule {rule!r}")

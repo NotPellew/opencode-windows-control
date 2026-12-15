@@ -218,8 +218,9 @@ class Controller:
     def _permission_text(p: dict) -> str:
         resources = p.get("resources") or []
         action = p.get("action", "")
-        label = T("confirm_desktop") if action == "desktop_confirm" else action
-        return f"{label}: " + "; ".join(resources) if resources else label
+        if action == "desktop_confirm" and resources:
+            return "; ".join(resources)  # the plugin's summary, verbatim
+        return f"{action}: " + "; ".join(resources) if resources else action
 
     # ------------------------------------------------------------------ microphone -----
     def set_listening(self, on: bool) -> None:
@@ -268,8 +269,10 @@ class Controller:
             if speaking:
                 self._utt = _Utterance(self.audio_generation, time.monotonic(), self._stop_epoch)
                 self._utt.metrics.speech_start = time.monotonic()
-            elif self._utt is not None and not self._utt.partial:
-                pass
+            else:
+                # The listener hands over an utterance before speech ends; one still here was
+                # too short to be one, and nothing waits for it.
+                self._utt = None
         self._refresh()
 
     def on_voice(self, samples: np.ndarray, started: bool) -> None:

@@ -403,7 +403,7 @@ class Overlay:
             text = ("… " if view.heard_provisional else "") + "„" + view.heard + "“"
             rows.append((text, "body", DIM if view.heard_provisional else FG, self._measure(hdc, text, "body", width, 2), "text"))
         if view.permission:
-            rows.append((view.permission, "body", FG, self._measure(hdc, view.permission, "body", width - self._px(16), 4) + self._px(12), "permission"))
+            rows.append((view.permission, "body", FG, self._measure(hdc, view.permission, "body", width - self._px(16), 8) + self._px(12), "permission"))
         if view.detail:
             rows.append((view.detail, "small", DIM, self._measure(hdc, view.detail, "small", width, 3), "text"))
         return rows

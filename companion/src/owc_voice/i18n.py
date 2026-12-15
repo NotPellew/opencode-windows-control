@@ -10,7 +10,7 @@ _STRINGS = {
         "ready": "Ready", "starting": "Starting…", "acting": "Acting", "approval": "Needs your OK",
         "done": "Done", "failed": "Failed", "stopped": "Stopped",
         "allow": "Allow once", "deny": "Deny", "mute": "Mute", "unmute": "Unmute", "turn_off": "Off", "turn_on": "On",
-        "stop": "Stop", "step": "Step", "confirm_desktop": "Confirm", "send_failed": "Could not send",
+        "stop": "Stop", "step": "Step", "send_failed": "Could not send",
         "loading": "Loading speech models…", "starting_servers": "Starting OpenCode and Windows-MCP…",
     },
     "de": {
@@ -18,7 +18,7 @@ _STRINGS = {
         "ready": "Bereit", "starting": "Startet…", "acting": "Arbeitet", "approval": "Bitte bestätigen",
         "done": "Fertig", "failed": "Fehler", "stopped": "Gestoppt",
         "allow": "Einmal erlauben", "deny": "Ablehnen", "mute": "Stumm", "unmute": "Laut", "turn_off": "Aus",
-        "turn_on": "An", "stop": "Stopp", "step": "Schritt", "confirm_desktop": "Bestätigen",
+        "turn_on": "An", "stop": "Stopp", "step": "Schritt",
         "send_failed": "Senden fehlgeschlagen", "loading": "Lade Sprachmodelle…",
         "starting_servers": "Starte OpenCode und Windows-MCP…",
     },
