@@ -2,7 +2,7 @@
 # opens from the final words; the model opens the matching ticket.
 # Run with --jira-search-url pointing at a Jira (or the local fixture) search with {query}.
 mark hero
-wav ../tests/fixtures/de_jira.wav
+wav ../tests/fixtures/en_jira.wav
 wait done|failed 150
 elapsed hero
 check-released 3

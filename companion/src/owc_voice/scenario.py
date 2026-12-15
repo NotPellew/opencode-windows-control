@@ -26,6 +26,7 @@ relative to the scenario file. Steps:
 from __future__ import annotations
 
 import ctypes
+import json
 import logging
 import re
 import shlex
@@ -211,6 +212,23 @@ def _step(app, c, cmd: str, rest: list[str], base: Path, marks: dict) -> tuple[b
                 continue
             return False, f"unexpected approval {shown!r}"
         return False, f"no approval naming {want!r}; seen={seen}"
+    if cmd == "check-snapshot":
+        # Windows-MCP's own view of the desktop must not contain the pop-up.
+        result = app.wm._client.call("Snapshot", {}, timeout=60)
+        text = json.dumps(result, ensure_ascii=False)
+        app.data.joinpath("evidence").mkdir(exist_ok=True)
+        app.data.joinpath("evidence", "snapshot.txt").write_text(text, encoding="utf-8")
+        from .overlay import RECT
+
+        wr = RECT()
+        user32.GetWindowRect(app.overlay.hwnd, ctypes.byref(wr))
+        found = [label for label in ("OwcVoicePopup",) if label in text]
+        # Any element whose listed (x,y) lies inside the pop-up would be the pop-up's.
+        for x, y in re.findall(r"\((\d+),\s*(\d+)\)", text):
+            if wr.left <= int(x) < wr.right and wr.top <= int(y) < wr.bottom:
+                found.append(f"({x},{y})")
+        return not found, (f"pop-up {wr.left},{wr.top}-{wr.right},{wr.bottom}; elements inside: "
+                           f"{found[:5] or 'none'}; {len(text)} chars saved")
     if cmd == "fake-permission":
         # Test only: a pending approval that no agent asked for, to exercise the buttons.
         from .opencode import Event

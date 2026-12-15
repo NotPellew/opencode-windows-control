@@ -1,0 +1,5 @@
+# The pop-up stays out of Windows-MCP's view (element list and window list).
+fake-permission File delete: example.txt
+sleep 1
+check-snapshot
+click deny
