@@ -7,6 +7,8 @@ relative to the scenario file. Steps:
   speak PATH               play a WAV file through the speakers into the real microphone
   wait PHASE [SECONDS]     wait for idle|starting|working|approval|done|failed|stopped (| = any of)
   wait-tool [SECONDS]      wait for the next tool call of the agent
+  wait-tool-named NAME [SECONDS]
+                           wait for the next call of that tool (| = any of), then go on at once
   sleep SECONDS
   expect-answer TEXT|TEXT  the final answer contains one of these (case-insensitive)
   expect-approval TEXT     the Allow/Deny text shown contains TEXT (| = any of)
@@ -184,6 +186,12 @@ def _step(app, c, cmd: str, rest: list[str], base: Path, marks: dict) -> tuple[b
         timeout = float(rest[0]) if rest else 60
         hit = _wait(lambda: c.events_seen.count("session.tool.called") > n, timeout)
         return hit, f"tools={c.events_seen.count('session.tool.called')}"
+    if cmd == "wait-tool-named":
+        n = len(c.tool_calls)
+        timeout = float(rest[1]) if len(rest) > 1 else 60
+        names = set(rest[0].split("|"))
+        hit = _wait(lambda: bool(names.intersection(c.tool_calls[n:])), timeout, 0.005)
+        return hit, f"tools since: {c.tool_calls[n:]}"
     if cmd == "sleep":
         time.sleep(float(rest[0]))
         return True, ""
@@ -281,10 +289,13 @@ def _step(app, c, cmd: str, rest: list[str], base: Path, marks: dict) -> tuple[b
         if rect is None:
             return False, f"no button {rest[0]!r} on the pop-up"
         before = user32.GetForegroundWindow()
+        seen, missed = app.overlay.clicks_seen, app.overlay.clicks_missed
         click_at((rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2)
         time.sleep(0.3)
         after = user32.GetForegroundWindow()
-        return before == after, f"foreground unchanged={before == after}"
+        moved = app.overlay.button_screen_rect(rest[0]) != rect
+        return before == after, (f"foreground unchanged={before == after}; hook saw it={app.overlay.clicks_seen > seen}; "
+                                 f"hit no button={app.overlay.clicks_missed > missed}; button moved={moved}")
     if cmd == "esc2":
         press_esc()
         time.sleep(0.1)

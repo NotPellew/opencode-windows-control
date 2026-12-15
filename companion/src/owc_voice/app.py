@@ -130,6 +130,7 @@ class App:
         self.exit_code = 0
         self._mic_exec = ThreadPoolExecutor(max_workers=1, thread_name_prefix="owc-mic")
         self.ready = threading.Event()
+        self._stopping = threading.Event()  # set at shutdown; ends background loops
 
     # --- startup ------------------------------------------------------------------------
     def start(self) -> None:
@@ -254,10 +255,33 @@ class App:
         c.set_listening(s.start_listening)
         c._refresh()
         self.ready.set()
+        if self.wm is not None:
+            threading.Thread(target=self._watch_takeover, name="owc-takeover", daemon=True).start()
         if self.args.scenario:
             from .scenario import run_scenario
 
             threading.Thread(target=self._run_scenario, args=(run_scenario,), name="owc-scenario", daemon=True).start()
+
+    def _watch_takeover(self) -> None:
+        """Stop the run when the person takes the desktop back (see takeover.py)."""
+        from .takeover import TakeoverWatch
+
+        watch, client = TakeoverWatch(), self.wm.watcher()
+        c = self.controller
+        while not self._stopping.is_set():
+            if not c.run_active():
+                watch.reset()
+            else:
+                try:
+                    state = client.call("ControlStatus", {}, timeout=0.5).get("state")
+                except Exception:
+                    state = None
+                    client = self.wm.watcher()  # Windows-MCP may have been restarted
+                if watch.observe(state):
+                    log.info("the person took the desktop back (%s): stopping the run", state)
+                    c.stop("takeover")
+                    watch.reset()
+            self._stopping.wait(0.15)
 
     def _run_scenario(self, run_scenario) -> None:
         result = run_scenario(self, self.args.scenario)
@@ -315,6 +339,7 @@ class App:
     # --- shutdown -----------------------------------------------------------------------
     def shutdown(self) -> None:
         log.info("shutting down")
+        self._stopping.set()
         c = self.controller
         if c is not None:
             if c.phase.value in ("working", "starting", "approval"):

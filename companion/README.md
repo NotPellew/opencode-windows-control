@@ -59,6 +59,9 @@ These sentences were tested with synthesized speech, not yet with a live microph
   once. It does not wait for the model. The companion interrupts the run, rejects anything waiting
   for approval, drops queued requests and gives the mouse and keyboard back. After a stop, nothing
   happens until you ask for something new.
+- **Taking the mouse back is a Stop too.** While the agent works, Windows-MCP holds mouse and keyboard
+  and swallows your input, a click included. Move the mouse firmly (a few centimetres) or press
+  **Ctrl+Alt+Shift+Backspace**: Windows-MCP gives you the desktop, and the companion stops the run.
 - When the agent wants to do something hard to undo (delete, send, …), the pop-up shows exactly what
   and waits for **Allow once** or **Deny**. Only a real click counts. Spoken "yes" does not, and the
   agent's own (synthetic) clicks on Allow are ignored. A click answers only the request it was
@@ -153,7 +156,10 @@ uv run --project companion owc-voice --wav-input --no-whisper --browser-arg=--in
   desktop, Windows-MCP swallows physical keys. Esc twice is read through Raw Input, which Windows-MCP
   itself relies on to see physical mouse movement through its hooks. That a physical Esc gets through
   the same way is expected but not yet verified.
-- While the AI holds the desktop, a physical click on the pop-up first counts as taking the mouse
-  back (move the mouse a little). The pop-up hands control back before showing Allow/Deny.
+- While the AI holds the desktop, Windows-MCP swallows a physical click (on the pop-up too) and never
+  replays it; a click alone does not take the desktop back. Moving the mouse (about 500 device
+  units) or Ctrl+Alt+Shift+Backspace does, and that stops the run. Taking over was tested only in
+  code (Windows-MCP ignores injected input for it); try it physically once before a demo. The
+  pop-up hands control back before showing Allow/Deny, so those clicks are never swallowed.
 - A standalone `.exe` is not built yet. PyInstaller (`--onedir`, with `vosk`, `ctranslate2` and
   `onnxruntime` binaries collected) is the planned route.

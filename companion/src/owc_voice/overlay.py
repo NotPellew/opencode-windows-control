@@ -6,6 +6,9 @@ takes focus, plus the global hotkey and the Esc-twice stop.
 - WDA_EXCLUDEFROMCAPTURE: not in screenshots. The window has no title and no child
   controls (everything is drawn with GDI), and the companion's process is excluded from
   Windows-MCP's element list, so the agent does not see it.
+- Stop acts on the click as the low-level mouse hook sees it, so it works even while the
+  app the agent is clicking into holds the mouse capture. Buttons sit in a fixed row under
+  the header; text updates below never move them.
 - Allow, Unmute and Turn on ignore injected clicks: a click counts as a person's only when
   the low-level mouse hook saw its very button-up (same event time) without the injected
   flag. So the agent, whose clicks are all injected, cannot approve its own request or
@@ -58,6 +61,7 @@ WM_DISPLAYCHANGE = 0x7E
 WM_SETTINGCHANGE = 0x1A
 WM_APP = 0x8000
 WM_APP_UPDATE = WM_APP + 1
+WM_APP_STOP = WM_APP + 2  # posted by the mouse hook: a click on Stop
 MA_NOACTIVATE = 3
 SW_SHOWNOACTIVATE = 4
 HWND_TOPMOST = wintypes.HWND(-1)
@@ -298,6 +302,8 @@ class Overlay:
         self._mouse_hook = None
         self._hook_proc = HOOKPROC(self._low_level_mouse)
         self._left_ups: dict[int, bool] = {}
+        self.clicks_seen = 0  # left-button-ups the hook saw over the pop-up (diagnostics)
+        self.clicks_missed = 0  # ...that reached the window but hit no button
 
     # --- thread-safe API ----------------------------------------------------------------
     def update(self, view: View) -> None:
@@ -422,7 +428,9 @@ class Overlay:
         gdi32.DeleteDC(hdc)
         if screen_dc:
             user32.ReleaseDC(hwnd, screen_dc)
-        height = pad + self._px(22) + sum(r[3] + self._px(6) for r in rows) + self._px(8) + self._px(30) + pad
+        # Header, the button row, then the text rows (see _paint).
+        height = (pad + self._px(22) + self._px(6) + self._px(30) + self._px(8)
+                  + sum(r[3] + self._px(6) for r in rows) - (self._px(6) if rows else 0) + pad)
         mi = MONITORINFO()
         mi.cbSize = ctypes.sizeof(MONITORINFO)
         user32.GetMonitorInfoW(user32.MonitorFromPoint(wintypes.POINT(0, 0), MONITOR_DEFAULTTOPRIMARY), ctypes.byref(mi))
@@ -457,18 +465,8 @@ class Overlay:
         self._text(hdc, view.agent, "head", COLORS.get(view.agent_color, DIM),
                    RECT(pad + inner // 2, y, pad + inner, y + self._px(22)), DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_END_ELLIPSIS)
         y += self._px(22) + self._px(6)
-        for text, font, color, height, kind in self._rows(hdc, view, inner):
-            if kind == "permission":
-                b = gdi32.CreateSolidBrush(rgb("#3a2d0f"))
-                user32.FillRect(hdc, ctypes.byref(RECT(pad, y, pad + inner, y + height)), b)
-                gdi32.DeleteObject(b)
-                self._text(hdc, text, font, FG, RECT(pad + self._px(8), y + self._px(6), pad + inner - self._px(8), y + height - self._px(6)),
-                           DT_WORDBREAK | DT_END_ELLIPSIS)
-            else:
-                self._text(hdc, text, font, color, RECT(pad, y, pad + inner, y + height), DT_WORDBREAK | DT_END_ELLIPSIS)
-            y += height + self._px(6)
-        y += self._px(8) - self._px(6)
-        # Buttons, right-aligned; Stop is always the rightmost.
+        # Buttons right under the header, right-aligned, Stop always the rightmost: the rows
+        # below grow downwards, so no text update ever moves a button under a pointer.
         self._buttons = []
         bh = self._px(30)
         x = pad + inner
@@ -489,6 +487,17 @@ class Overlay:
             self._text(hdc, b.label, "button", FG, r, DT_SINGLELINE | DT_VCENTER | DT_CENTER)
             self._buttons.append((r, b))
             x -= bw + self._px(8)
+        y += bh + self._px(8)
+        for text, font, color, height, kind in self._rows(hdc, view, inner):
+            if kind == "permission":
+                b = gdi32.CreateSolidBrush(rgb("#3a2d0f"))
+                user32.FillRect(hdc, ctypes.byref(RECT(pad, y, pad + inner, y + height)), b)
+                gdi32.DeleteObject(b)
+                self._text(hdc, text, font, FG, RECT(pad + self._px(8), y + self._px(6), pad + inner - self._px(8), y + height - self._px(6)),
+                           DT_WORDBREAK | DT_END_ELLIPSIS)
+            else:
+                self._text(hdc, text, font, color, RECT(pad, y, pad + inner, y + height), DT_WORDBREAK | DT_END_ELLIPSIS)
+            y += height + self._px(6)
         gdi32.BitBlt(hdc_win, 0, 0, w, h, hdc, 0, 0, 0x00CC0020)
         gdi32.SelectObject(hdc, old_bmp)
         gdi32.DeleteObject(bmp)
@@ -527,11 +536,18 @@ class Overlay:
                 return 0
             if msg == WM_ERASEBKGND:
                 return 1
+            if msg == WM_APP_STOP:
+                stop = next((b for _, b in self._buttons if b.id == "stop"), None)
+                if stop is not None:
+                    self._on_button(stop, bool(wparam))
+                return 0
             if msg == WM_APP_UPDATE:
                 self._layout_and_place()
                 return 0
             if msg == WM_LBUTTONUP:
                 b = self._button_at(lparam)
+                if b is not None and b.id == "stop" and self._mouse_hook:
+                    return 0  # the mouse hook already acted on it
                 if b is not None:
                     injected = self._click_was_injected(user32.GetMessageTime() & 0xFFFFFFFF)
                     if b.id == "allow" and injected:
@@ -539,6 +555,9 @@ class Overlay:
                         log.warning("ignored an injected click on Allow (only a person may approve)")
                     else:
                         self._on_button(b, injected)
+                else:
+                    self.clicks_missed += 1
+                    log.info("click on the pop-up at (%d,%d) hit no button", lparam & 0xFFFF, (lparam >> 16) & 0xFFFF)
                 return 0
             if msg == WM_SETCURSOR:
                 pass
@@ -577,6 +596,16 @@ class Overlay:
         if code >= 0 and wparam == WM_LBUTTONUP:
             data = ctypes.cast(lparam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
             self._left_ups[data.time] = bool(data.flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED))
+            if self.hwnd:
+                left, top, right, bottom = self.window_rect()
+                if left <= data.pt.x < right and top <= data.pt.y < bottom:
+                    self.clicks_seen += 1
+                    x, y = data.pt.x - left, data.pt.y - top
+                    # Stop acts from here, not from the window's own message: while an app
+                    # holds the mouse capture (the agent clicking into it) that message goes
+                    # to the app, but every click passes this hook.
+                    if any(b.id == "stop" and r.left <= x < r.right and r.top <= y < r.bottom for r, b in self._buttons):
+                        user32.PostMessageW(self.hwnd, WM_APP_STOP, int(bool(data.flags & LLMHF_INJECTED)), 0)
             while len(self._left_ups) > 16:
                 del self._left_ups[next(iter(self._left_ups))]
         return user32.CallNextHookEx(self._mouse_hook, code, wparam, lparam)

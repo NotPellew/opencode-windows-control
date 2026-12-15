@@ -1,4 +1,7 @@
 # Stop during a longer action, three ways; then mute really stops acting on speech.
+# Test setup: keep the long task in Calculator, so it is a stream of desktop actions
+# (PowerShell would wait for an approval this scenario does not give).
+instruction For arithmetic, use only the Calculator app on screen; never use PowerShell or a shell.
 # Round 1: pop-up Stop button (a synthetic click; Stop accepts injected clicks)
 wav ../tests/fixtures/de_lang.wav
 wait-tool 90

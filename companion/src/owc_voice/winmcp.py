@@ -163,6 +163,10 @@ class WindowsMcp:
                 time.sleep(0.3)
         raise TimeoutError("windows-mcp did not start")
 
+    def watcher(self) -> McpHttpClient:
+        """A separate client for polling, so a poll never delays a release."""
+        return McpHttpClient(self.url, self.key)
+
     def status(self, timeout: float = 3.0) -> dict:
         return self._client.call("ControlStatus", {}, timeout=timeout)
 

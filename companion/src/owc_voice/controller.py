@@ -162,6 +162,7 @@ class Controller:
         self._pending_metrics: Metrics | None = None
         self.metrics: list[dict] = []
         self.events_seen: list[str] = []
+        self.tool_calls: list[str] = []  # names, in order (for tests and logs)
         self.stop_log: list[dict] = []
 
     # ------------------------------------------------------------------ view -----------
@@ -257,6 +258,10 @@ class Controller:
         self._set_mic(want)
         log.info("microphone %s", "on" if want else "off")
         self._refresh()
+
+    def run_active(self) -> bool:
+        with self._lock:
+            return self.phase in (Phase.STARTING, Phase.WORKING, Phase.APPROVAL)
 
     def mic_active(self) -> bool:
         with self._lock:
@@ -686,6 +691,7 @@ class Controller:
             if p.get("id") in self._released_for:
                 self.permission = self._held_permissions.pop(i)
                 self.phase = Phase.APPROVAL
+                log.info("approval shown: %s", self._permission_text(self.permission))
                 return
 
     def _release_for(self, pid: str) -> None:
@@ -738,6 +744,7 @@ class Controller:
                 self.step = T("step") + ": " + _short_tool(name)
             elif kind == "session.tool.called":
                 name = self._tool_names.get(d.get("id", ""), "")
+                self.tool_calls.append(_short_tool(name))
                 self.step = T("step") + ": " + _describe_call(name, d.get("input") or {})
                 self._tool_started[d.get("id", "")] = time.monotonic()
                 log.info("tool call %s", _describe_call(name, d.get("input") or {}) if self.log_transcripts else name)
