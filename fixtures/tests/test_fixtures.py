@@ -250,9 +250,9 @@ class FixtureServerTest(unittest.TestCase):
 
     def test_self_chat_is_listed_first(self) -> None:
         page = audit(self.get("/chat/").text)
-        self.assertTrue(page.links[page.links.index("Jira") + 3].startswith("Yannic (Du)"), page.links)
+        self.assertTrue(page.links[page.links.index("Jira") + 3].startswith("Alex (Du)"), page.links)
         res = self.get("/chat/c/me")
-        self.assertEqual(audit(res.text).title, "Yannic (Du) | Chat")
+        self.assertEqual(audit(res.text).title, "Alex (Du) | Chat")
 
     def test_unusual_text_round_trips_through_the_log(self) -> None:
         text = "Zeile\u2028zwei \U0001F600 <b>&amp;</b>"

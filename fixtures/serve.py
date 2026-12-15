@@ -36,7 +36,7 @@ DEFAULT_STATE_DIR = HERE / "state"
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8770
 SEED = 2048  # 2048 tiles come from random.Random(f"{SEED}:{game}:{move}"): same after every reset
-OWNER = "me"  # contact id of the self-chat "Yannic (Du)"
+OWNER = "me"  # contact id of the self-chat "Alex (Du)"
 MAX_MESSAGE = 2000
 
 STATIC_FILES = {"style.css": "text/css; charset=utf-8", "game.js": "text/javascript; charset=utf-8"}

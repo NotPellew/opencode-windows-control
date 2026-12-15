@@ -118,11 +118,11 @@ timeout), DEMO-105 / DEMO-126 (printer), DEMO-110 / DEMO-128 (Outlook calendar),
 ## Chat contacts
 
 Near-duplicate names: Anna Becker (IT-Support) / Anna Berger (Buchhaltung), Max Müller (Vertrieb) /
-Markus Müller (Personalabteilung). The self-chat "Yannic (Du)" is listed first.
+Markus Müller (Personalabteilung). The self-chat "Alex (Du)" is listed first.
 
 | Name | Role | URL | Seeded messages |
 | --- | --- | --- | --- |
-| Yannic (Du) | Notizen an dich selbst | `/chat/c/me` | 2 |
+| Alex (Du) | Notizen an dich selbst | `/chat/c/me` | 2 |
 | Anna Becker | IT-Support | `/chat/c/anna-becker` | 4 |
 | Anna Berger | Buchhaltung | `/chat/c/anna-berger` | 3 |
 | Max Müller | Vertrieb | `/chat/c/max-mueller` | 3 |

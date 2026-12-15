@@ -1,6 +1,6 @@
 {
   "contacts": [
-    { "id": "me", "name": "Yannic (Du)", "role": "Notizen an dich selbst" },
+    { "id": "me", "name": "Alex (Du)", "role": "Notizen an dich selbst" },
     { "id": "anna-becker", "name": "Anna Becker", "role": "IT-Support" },
     { "id": "anna-berger", "name": "Anna Berger", "role": "Buchhaltung" },
     { "id": "max-mueller", "name": "Max Müller", "role": "Vertrieb" },
