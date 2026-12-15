@@ -25,6 +25,8 @@ class Settings:
     whisper_threads: int = 0  # 0 = automatic
     fast_final_confidence: float = 0.90  # use the streaming (Vosk) final at or above this word confidence
     use_whisper: bool = True
+    remote_stream_url: str = ""  # opt-in: streaming recognizer websocket (e.g. a home ASR server)
+    remote_phrases: list = field(default_factory=lambda: ["Edge", "Jira", "Editor", "Notepad", "Downloads", "Stopp"])
     remote_stt_url: str = ""  # opt-in OpenAI-compatible /v1/audio/transcriptions; audio leaves the machine
     remote_stt_model: str = "whisper-1"
     remote_stt_key_env: str = "OWC_REMOTE_STT_KEY"  # name of the environment variable holding the key
@@ -39,7 +41,10 @@ class Settings:
     agent: str = "desktop"
     opencode_url: str = ""  # use an already running server instead of starting one (advanced)
     plugin_path: str = ""  # desktop plugin entry; empty = the plugin in this repository
-    session_idle_minutes: float = 15.0  # start a new session after this much quiet
+    session_idle_minutes: float = 0.0  # 0 = one session for the whole run (the agent remembers earlier requests)
+    # Extra OpenCode config for the companion's own workspace only (never the global config),
+    # e.g. a provider base URL: [opencode_config.providers.opencode-go.settings] baseURL = "..."
+    opencode_config: dict = field(default_factory=dict)
     # Windows-MCP (the companion's own instance)
     windows_mcp_consent_seconds: int = 0  # Windows-MCP's takeover countdown; the spoken request is the consent
     windows_mcp_idle_seconds: float = 2.0  # how long the person must be idle before the AI may act again

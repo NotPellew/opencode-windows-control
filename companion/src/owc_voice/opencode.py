@@ -50,9 +50,14 @@ def default_plugin_path() -> Path:
     return Path(__file__).resolve().parents[3] / "src" / "index.ts"
 
 
-def write_workspace(workspace: Path, plugin_path: Path) -> None:
+def write_workspace(workspace: Path, plugin_path: Path, extra_config: dict | None = None) -> None:
     plugins = workspace / ".opencode" / "plugins"
     plugins.mkdir(parents=True, exist_ok=True)
+    config = workspace / ".opencode" / "opencode.json"
+    if extra_config:
+        config.write_text(json.dumps(extra_config, indent=2), encoding="utf-8")
+    elif config.exists():
+        config.unlink()
     text = SHIM.format(plugin_url=json.dumps(plugin_path.resolve().as_posix()))
     target = plugins / "owc-windows-control.ts"
     if not target.exists() or target.read_text(encoding="utf-8") != text:
@@ -61,7 +66,8 @@ def write_workspace(workspace: Path, plugin_path: Path) -> None:
 
 class OpenCodeServer:
     def __init__(self, job: Job, workspace: Path, plugin_path: Path, windows_mcp_url: str, windows_mcp_key: str,
-                 log_dir: Path | None = None) -> None:
+                 log_dir: Path | None = None, extra_config: dict | None = None) -> None:
+        self._extra_config = extra_config
         self._job = job
         self.workspace = workspace
         self._plugin_path = plugin_path
@@ -74,7 +80,7 @@ class OpenCodeServer:
         self._proc: subprocess.Popen | None = None
 
     def start(self, wait_s: float = 60.0) -> None:
-        write_workspace(self.workspace, self._plugin_path)
+        write_workspace(self.workspace, self._plugin_path, self._extra_config)
         exe = shutil.which("opencode")
         if not exe:
             raise FileNotFoundError("opencode not found on PATH: install OpenCode first")
@@ -180,6 +186,10 @@ class OpenCodeClient:
                                         on_reconnect()  # live only, no replay: reconcile
                                     continue
                                 on_event(Event(kind, msg.get("data") or {}))
+                    # The server closed the stream: reconnect, but not in a busy loop.
+                    self.connected.clear()
+                    time.sleep(backoff)
+                    backoff = min(backoff * 2, 5)
                 except Exception as e:  # network errors, server restarts
                     if self._closing.is_set():
                         return

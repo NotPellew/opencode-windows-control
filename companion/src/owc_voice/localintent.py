@@ -40,7 +40,8 @@ class Intent:
 
 _OPEN = r"(?:öffne|öffnen|starte|start|open|launch|geh\w* (?:zu|in|auf)|navigiere (?:zu|in)|navigate to|go to|zeig\w*|show)"
 _APPS = {
-    "browser": r"(?:microsoft )?edge|(?:den |the )?browser",
+    # Small recognizers often hear "Edge" as "x", "etch" or "edsch".
+    "browser": r"(?:microsoft )?(?:edge|edsch|etch|x)|(?:den |the )?browser",
     "notepad": r"(?:den |the )?(?:editor|notepad|text ?editor)",
     "calculator": r"(?:den |the )?(?:rechner|taschenrechner|calculator)",
 }
@@ -52,7 +53,8 @@ _FOLDERS = {
 _SHELL = {"Downloads": "shell:Downloads", "Documents": "shell:Personal", "Desktop": "shell:Desktop"}
 _JIRA = re.compile(
     r"(?:such\w*|find\w*|search(?: for)?|öffne|open|zeig\w*|show)\s+(?:mir\s+)?(?:das |den |ein |the |a )?"
-    r"jira[- ]?(?:ticket|issue|vorgang)\s+(?:über|zu|zum thema|zur|zum|about|on|for|regarding)\s+(?P<topic>.+)",
+    # "Jira" is often misheard ("ihrer", "gere a"): accept up to two words before "Ticket".
+    r"(?:[\w-]+[- ]){0,2}(?:ticket|issue|vorgang)\s+(?:über|zu|zum thema|zur|zum|about|on|for|regarding)\s+(?P<topic>.+)",
     re.IGNORECASE,
 )
 _SPLIT = re.compile(r"\s+(?:und|and|dann|then)\s+", re.IGNORECASE)
@@ -87,11 +89,12 @@ def parse_prefix(text: str) -> Intent | None:
 
 def parse_jira(text: str) -> Intent | None:
     """'such das Jira-Ticket über X' anywhere in a final request."""
-    m = _JIRA.search(text.replace("Jira Ticket", "Jira-Ticket"))
+    m = _JIRA.search(text)
     if not m:
         return None
     topic = re.split(r"[.!?]", m.group("topic"))[0].strip()
     topic = re.split(r"\s+(?:und|and)\s+(?:öffne|open|zeig|show|sag|tell)\b", topic, flags=re.IGNORECASE)[0]
+    topic = re.sub(r"^(?:den|die|das|dem|der|einen|eine|the|a|an)\s+", "", topic, flags=re.IGNORECASE)
     return Intent("jira_search", topic) if topic else None
 
 

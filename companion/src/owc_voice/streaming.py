@@ -245,3 +245,62 @@ class StreamingRecognizer:
         if best.text:
             self.language = best.language
         return best
+
+
+class HybridStreaming:
+    """A remote streaming recognizer for the text, with the local one always running
+    beside it: the local one keeps the stop words independent of the network and takes
+    over for the text whenever the remote one fails."""
+
+    def __init__(self, local: StreamingRecognizer, remote) -> None:
+        self.local = local
+        self.remote = remote
+        self.remote_ok = True
+        self._remote_stable = ""
+
+    @property
+    def language(self) -> str:
+        return self.local.language
+
+    def reset(self) -> None:
+        self.local.reset()
+        self._remote_stable = ""
+        if self.remote_ok:
+            self.remote.reset()
+
+    def _check(self) -> None:
+        if self.remote_ok and self.remote.error:
+            self.remote_ok = False
+            log.warning("remote recognizer failed (%s); using the local one", self.remote.error)
+
+    def accept(self, samples: np.ndarray) -> Partial | None:
+        lp = self.local.accept(samples)
+        if not self.remote_ok:
+            return lp
+        rp = self.remote.accept(samples)
+        self._check()
+        if not self.remote_ok:
+            return lp
+        if rp is not None:
+            self._remote_stable = rp.stable
+        return rp
+
+    def stable_prefixes(self) -> dict[str, str]:
+        out = self.local.stable_prefixes()
+        if self.remote_ok and self._remote_stable:
+            out["remote"] = self._remote_stable
+        return out
+
+    def any_partial(self) -> dict[str, str]:
+        out = self.local.any_partial()
+        if self.remote_ok:
+            out.update({f"remote-{k}": v for k, v in self.remote.any_partial().items()})
+        return out
+
+    def final(self) -> FastFinal:
+        if self.remote_ok:
+            result = self.remote.final()
+            self._check()
+            if self.remote_ok and result.text:
+                return FastFinal(result.text, result.language, max(result.confidence, 0.0))
+        return self.local.final()

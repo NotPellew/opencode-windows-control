@@ -44,6 +44,7 @@ def _args(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument("--language", choices=["auto", "de", "en"])
     p.add_argument("--hotkey", help='toggle hotkey, e.g. "ctrl+alt+space"')
     p.add_argument("--no-whisper", action="store_true", help="use only the streaming recognizer (fastest)")
+    p.add_argument("--remote-stream-url", help="opt-in streaming recognizer websocket; audio leaves this PC")
     p.add_argument("--whisper-model", help="faster-whisper model for unsure final transcripts (default small)")
     p.add_argument("--wav-input", action="store_true",
                    help="test input: never open the microphone; speech comes from WAV files in a scenario")
@@ -83,6 +84,8 @@ def main(argv: list[str] | None = None) -> int:
         settings.use_whisper = False
     if args.whisper_model:
         settings.whisper_model = args.whisper_model
+    if args.remote_stream_url:
+        settings.remote_stream_url = args.remote_stream_url
     if args.plugin_path:
         settings.plugin_path = args.plugin_path
     data = local_dir()
@@ -162,7 +165,7 @@ class App:
             self.wm.start()
             self.server = OpenCodeServer(
                 self.job, workspace, Path(s.plugin_path) if s.plugin_path else default_plugin_path(),
-                self.wm.url, self.wm.key, log_dir=self.data / "logs",
+                self.wm.url, self.wm.key, log_dir=self.data / "logs", extra_config=s.opencode_config,
             )
             self.server.start()
             oc = OpenCodeClient(self.server.url, self.server.password, workspace)
@@ -197,13 +200,21 @@ class App:
         paths = {lang: ensure_model(lang, models_dir, log.info) for lang in languages}
         streaming = StreamingRecognizer(paths, languages)
         recognize = None
+        if s.remote_stream_url:
+            from .remote_asr import RemoteStreamingRecognizer
+            from .streaming import HybridStreaming
+
+            streaming = HybridStreaming(streaming, RemoteStreamingRecognizer(s.remote_stream_url, phrases=s.remote_phrases))
+            s.use_whisper = False  # the remote recognizer gives the final text
+            s.fast_final_confidence = 0.0
+            log.info("streaming recognition: remote with local fallback")
         if s.remote_stt_url:
             import os
 
             remote = RemoteTranscriber(s.remote_stt_url, os.environ.get(s.remote_stt_key_env), s.remote_stt_model,
                                        None if s.language == "auto" else s.language)
             recognize = lambda audio: ((r := remote.transcribe(audio)).text, f"remote:{r.seconds:.1f}s")  # noqa: E731
-        elif s.use_whisper:
+        elif s.use_whisper and not s.remote_stream_url:
             whisper = LocalWhisper(s.whisper_model, None if s.language == "auto" else s.language, s.whisper_threads)
             recognize = lambda audio: ((r := whisper.transcribe(audio)).text, f"whisper-{r.language}:{r.seconds:.1f}s")  # noqa: E731
 

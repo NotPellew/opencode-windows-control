@@ -458,7 +458,7 @@ class Controller:
 
     # ------------------------------------------------------------------ runs -----------
     def _ensure_session(self) -> str:
-        if self.session_id and time.monotonic() - self._last_activity < self.session_idle_s:
+        if self.session_id and (self.session_idle_s <= 0 or time.monotonic() - self._last_activity < self.session_idle_s):
             return self.session_id
         sid = self.oc.create_session(self.agent, self.model, "Voice")
         with self._lock:
@@ -488,7 +488,9 @@ class Controller:
             with self._lock:
                 if self.run != run or self.phase is Phase.STOPPED:
                     return  # stopped or superseded before it left
-                created = self.session_id is None or time.monotonic() - self._last_activity >= self.session_idle_s
+                created = self.session_id is None or (
+                    self.session_idle_s > 0 and time.monotonic() - self._last_activity >= self.session_idle_s
+                )
             sid = self._ensure_session()
             with self._lock:
                 self._last_activity = time.monotonic()
@@ -651,6 +653,9 @@ class Controller:
                 self.tokens["output"] += int(tokens.get("output") or 0)
                 self.tokens["reasoning"] += int(tokens.get("reasoning") or 0)
                 self.tokens["cache_read"] += int((tokens.get("cache") or {}).get("read") or 0)
+                log.info("usage step: input %s, cache read %s, output %s, reasoning %s",
+                         tokens.get("input"), (tokens.get("cache") or {}).get("read"), tokens.get("output"),
+                         tokens.get("reasoning"))
                 return
             elif kind == "session.text.delta":
                 self._text_parts.setdefault(d.get("assistantMessageID", ""), []).append(str(d.get("delta", "")))
