@@ -1,8 +1,49 @@
 import { describe, expect, test } from "bun:test"
-import { assess, normalizeShortcut, parseSnapshot } from "../src/risk.ts"
+import { assess, dependsOnScreen, NO_SCREEN, normalizeShortcut, parseSnapshot } from "../src/risk.ts"
 
-// Shaped like Windows-MCP's Snapshot element list (tree/views.py `_render_tree`).
-const SNAPSHOT = `Interactive Elements:
+// Shaped like Windows-MCP 0.9.1's Snapshot on a German Windows 11 (lines copied from
+// real output, names replaced): a header with the focused window, then the UI tree
+// with `[#N]` labels, nested containers and German control types.
+const SNAPSHOT_09 = `
+    Cursor Position: (1919, 926)
+Visible Displays: 0:\\\\.\\DISPLAY1 (0,0,1920,1080) primary
+
+    Focused Window:
+    Name                         Depth  Status      Width    Height    Handle
+---------------------------  -------  --------  -------  --------  --------
+Downloads – Datei-Explorer         2  Normal       1440       740    329390
+
+    Opened Windows:
+    Name                                   Depth  Status       Width    Height    Handle
+-------------------------------------  -------  ---------  -------  --------  --------
+Unbenannt – Notepad                          3  Normal        1440       740    329414
+Posteingang – Outlook                        4  Maximized     1938      1038    198304
+
+
+UI Tree:
+desktop
+├── window "Downloads – Datei-Explorer"
+│   ├── [#30] (640,300) listenelement "bericht.txt"  [action: click]
+│   ├── [#29] (640,330) listenelement "dummy-token.txt"  [action: click]  [selected]
+│   ├── [#28] (420,152) schaltfläche "Löschen"  [action: click]
+│   ├── menüleiste "Systemmenü"
+│   │   └── [#27] (103,103) menüelement "Systemmenü"  [action: click]
+│   └── [#26] (1483,99) schaltfläche "Schließen"  [action: click]
+├── window "Unbenannt – Notepad"
+│   ├── [#22] (800,472) dokument "Text-Editor"  [action: click]  [focused]
+│   ├── [#20] (296,112) registerkartenelement "Unbenannt. Unverändert."  [action: click]  [selected]
+│   └── [#8] (985,152) schaltfläche "Formatierung löschen (STRG+LEERTASTE)"  [action: click]  [toggle:off]
+├── window "Posteingang – Outlook"
+│   ├── [#5] (812,64) schaltfläche "Senden"  [action: click]
+│   ├── [#4] (300,200) bearbeiten "An"  [action: type]  [focused]
+│   └── [#3] (40,500) schaltfläche "Postfach"  [action: click]
+└── window "Taskleiste"
+    └── bereich "Taskleiste"
+        ├── [#1] (1638,1050) schaltfläche "OneDrive\\r\\nGeben Sie Ihre Anmeldeinformationen erneut ein"  [action: click]
+        └── [#0] (1912,1050) schaltfläche "Desktop anzeigen"  [action: click]`
+
+// Windows-MCP before 0.9: a flat element list grouped by window, no labels.
+const SNAPSHOT_08 = `Interactive Elements:
 window "Posteingang - max@example.com - Outlook"
 ├── (812,64) button "Senden"  [action: click]
 ├── (300,200) edit "An"  [action: type] focused
@@ -12,58 +53,151 @@ window "Rechner"
 ├── (1500,700) button "Gleich"  [action: click]
 └── (1400,700) button "Löschen"  [action: click]`
 
-const elements = parseSnapshot(SNAPSHOT)
+const screen = parseSnapshot(SNAPSHOT_09)
+const old = parseSnapshot(SNAPSHOT_08)
+const notepadFocused = { ...screen, focused: "Unbenannt – Notepad" }
+const chatFocused = { ...screen, focused: "Posteingang – Outlook" }
 
 describe("parseSnapshot", () => {
-  test("reads every element with its window, centre, type and name", () => {
-    expect(elements).toHaveLength(5)
-    expect(elements[0]).toEqual({
+  test("reads every element of the 0.9 tree with its window, centre, type, name and label", () => {
+    expect(screen.elements).toHaveLength(13)
+    expect(screen.elements[1]).toEqual({
+      window: "Downloads – Datei-Explorer",
+      x: 640,
+      y: 330,
+      type: "listenelement",
+      name: "dummy-token.txt",
+      label: 29,
+      selected: true,
+    })
+  })
+
+  test("an element nested in a container keeps its window", () => {
+    expect(screen.elements.find((e) => e.label === 27)?.window).toBe("Downloads – Datei-Explorer")
+    expect(screen.elements.find((e) => e.label === 0)?.window).toBe("Taskleiste")
+  })
+
+  test("reads the focused window from the header table", () => {
+    expect(screen.focused).toBe("Downloads – Datei-Explorer")
+  })
+
+  test("reads the Snapshot as Windows-MCP sends it: JSON text of a list", () => {
+    expect(parseSnapshot(JSON.stringify([SNAPSHOT_09, "screenshot"]))).toEqual(screen)
+    expect(parseSnapshot([SNAPSHOT_09])).toEqual(screen)
+  })
+
+  test("still reads the older flat list", () => {
+    expect(old.elements).toHaveLength(5)
+    expect(old.elements[0]).toEqual({
       window: "Posteingang - max@example.com - Outlook",
       x: 812,
       y: 64,
       type: "button",
       name: "Senden",
+      selected: false,
     })
-    expect(elements[4]?.window).toBe("Rechner")
+    expect(old.elements[4]?.window).toBe("Rechner")
   })
 })
 
 describe("assess", () => {
-  const cases: [string, string, Record<string, unknown>, boolean][] = [
-    ["click on a send button asks", "Click", { loc: [812, 64] }, true],
-    ["click a few pixels off the centre still matches", "Click", { loc: [815, 60] }, true],
-    ["click on a harmless button runs", "Click", { loc: [1500, 700] }, false],
-    ["'Postfach' is not 'post'", "Click", { loc: [40, 500] }, false],
-    ["German delete button asks", "Click", { loc: "1400,700" }, true],
-    ["click on an unknown spot runs", "Click", { loc: [5, 5] }, false],
-    ["label is not trusted across windows", "Click", { label: 0 }, false],
-    ["typing without Enter runs", "Type", { loc: [300, 200], text: "hallo" }, false],
-    ["Enter in a mail app asks", "Type", { loc: [300, 200], text: "hallo", press_enter: true }, true],
-    ["Enter in a search box runs", "Type", { loc: [1500, 700], text: "kalender", press_enter: "true" }, false],
-    ["risky words with Enter ask anywhere", "Type", { loc: [5, 5], text: "delete all", press_enter: true }, true],
-    ["ctrl+enter asks", "Shortcut", { shortcut: "Ctrl+Enter" }, true],
-    ["German Strg+Entf modifiers are understood", "Shortcut", { shortcut: "Shift+Entf" }, true],
-    ["copy runs", "Shortcut", { shortcut: "ctrl+c" }, false],
-    ["PowerShell always asks", "PowerShell", { command: "Get-Date" }, true],
-    ["reading a file runs", "FileSystem", { mode: "read", path: "C:/a.txt" }, false],
-    ["deleting a file asks", "FileSystem", { mode: "delete", path: "C:/a.txt" }, true],
-    ["killing a process asks", "Process", { mode: "kill", name: "notepad.exe" }, true],
-    ["listing processes runs", "Process", { mode: "list" }, false],
-    ["opening an app by name runs", "App", { mode: "launch", name: "Rechner" }, false],
-    ["starting an executable asks", "App", { mode: "launch_executable", executable: "C:/x.exe" }, true],
-    ["registry write asks", "Registry", { mode: "set", path: "HKCU:/x" }, true],
-    ["screenshots run", "Screenshot", {}, false],
+  const cases: [string, string, Record<string, unknown>, typeof screen, boolean][] = [
+    // Clicks on listed elements: the name decides.
+    ["click on a send button asks", "Click", { loc: [812, 64] }, screen, true],
+    ["click a few pixels off the centre still matches", "Click", { loc: [815, 60] }, screen, true],
+    ["click on a harmless button runs", "Click", { loc: [1912, 1050] }, screen, false],
+    ["'Postfach' is not 'post'", "Click", { loc: [40, 500] }, screen, false],
+    ["Explorer's delete button asks", "Click", { loc: "420,152" }, screen, true],
+    ["a label shown as [#N] is that element", "Click", { label: 5 }, screen, true],
+    ["a harmless labelled element runs", "Click", { label: 0 }, screen, false],
+    ["a label given as text is read", "Click", { label: "28" }, screen, true],
+    ["a label the Snapshot does not show asks", "Click", { label: 99 }, screen, true],
+    ["a bare index is not trusted across windows", "Click", { label: 0 }, old, true],
+    ["older flat list: German delete button asks", "Click", { loc: [1400, 700] }, old, true],
+    // Clicks where no element is listed.
+    ["an empty spot far from risky elements runs", "Click", { loc: [5, 5] }, screen, false],
+    ["an unlisted spot next to a send button asks", "Click", { loc: [850, 64] }, screen, true],
+    ["a click with no Snapshot at all asks", "Click", { loc: [5, 5] }, NO_SCREEN, true],
+    ["a location that cannot be read asks", "Click", { loc: "the send button" }, screen, true],
+    ["right-click on a file runs", "Click", { loc: [640, 300], button: "right" }, screen, false],
+    ["selecting several harmless items runs", "MultiSelect", { locs: [[640, 300], [640, 330]] }, screen, false],
+    ["selecting a delete button among others asks", "MultiSelect", { labels: [30, 28] }, screen, true],
+    ["labels given as JSON text are read", "MultiSelect", { labels: "[30, 28]" }, screen, true],
+    // Typing.
+    ["typing without Enter runs", "Type", { loc: [300, 200], text: "hallo" }, screen, false],
+    ["Enter in a mail app asks", "Type", { loc: [300, 200], text: "hallo", press_enter: true }, screen, true],
+    ["a newline in a mail app asks", "Type", { loc: [300, 200], text: "hallo\n" }, screen, true],
+    ["Enter in a search box runs", "Type", { loc: [800, 472], text: "kalender", press_enter: "true" }, screen, false],
+    ["Enter into the focused chat window asks", "Type", { text: "hallo", press_enter: true }, chatFocused, true],
+    ["risky words with Enter ask anywhere", "Type", { loc: [5, 5], text: "delete all", press_enter: true }, screen, true],
+    ["typing into several fields runs", "MultiEdit", { locs: [[300, 200, "max"]] }, screen, false],
+    // Shortcuts.
+    ["ctrl+enter asks", "Shortcut", { shortcut: "Ctrl+Enter" }, screen, true],
+    ["German Umschalt+Entf is understood", "Shortcut", { shortcut: "Umschalt+Entf" }, NO_SCREEN, true],
+    ["Delete in File Explorer asks", "Shortcut", { shortcut: "delete" }, screen, true],
+    ["Entf in File Explorer asks", "Shortcut", { shortcut: "Entf" }, screen, true],
+    ["Ctrl+D in File Explorer asks", "Shortcut", { shortcut: "ctrl+d" }, screen, true],
+    ["Delete in Notepad runs", "Shortcut", { shortcut: "delete" }, notepadFocused, false],
+    ["Enter in a chat window asks", "Shortcut", { shortcut: "enter" }, chatFocused, true],
+    ["Enter in Notepad runs", "Shortcut", { shortcut: "enter" }, notepadFocused, false],
+    ["copy runs", "Shortcut", { shortcut: "ctrl+c" }, screen, false],
+    // Drag and drop.
+    ["moving the pointer runs", "Move", { loc: [640, 300] }, screen, false],
+    ["drag and drop asks", "Move", { from_loc: [640, 300], loc: [100, 100], drag: true }, screen, true],
+    // Tools and modes.
+    ["PowerShell always asks", "PowerShell", { command: "Get-Date" }, screen, true],
+    ["reading a file runs", "FileSystem", { mode: "read", path: "C:/a.txt" }, screen, false],
+    ["listing a folder runs", "FileSystem", { mode: "list", path: "C:/" }, screen, false],
+    ["deleting a file asks", "FileSystem", { mode: "delete", path: "C:/a.txt" }, screen, true],
+    ["writing a file asks", "FileSystem", { mode: "write", path: "C:/a.txt", content: "x" }, screen, true],
+    ["an unknown FileSystem mode asks", "FileSystem", { mode: "shred", path: "C:/a.txt" }, screen, true],
+    ["killing a process asks", "Process", { mode: "kill", name: "notepad.exe" }, screen, true],
+    ["listing processes runs", "Process", { mode: "list" }, screen, false],
+    ["opening an app by name runs", "App", { mode: "launch", name: "Rechner" }, screen, false],
+    ["App defaults to launch", "App", { name: "Editor" }, screen, false],
+    ["switching apps runs", "App", { mode: "switch", name: "Editor" }, screen, false],
+    ["starting an executable asks", "App", { mode: "launch_executable", executable: "C:/x.exe" }, screen, true],
+    ["registry write asks", "Registry", { mode: "set", path: "HKCU:/x" }, screen, true],
+    ["registry read runs", "Registry", { mode: "get", path: "HKCU:/x" }, screen, false],
+    ["clipboard set runs", "Clipboard", { mode: "set", text: "x" }, screen, false],
+    ["screenshots run", "Screenshot", {}, screen, false],
+    ["a Snapshot that writes a file asks", "Snapshot", { save_path: "C:/x.png" }, screen, true],
+    ["waiting runs", "WaitFor", { condition: "window", window_name: "Editor" }, screen, false],
+    ["releasing control runs", "ControlStatus", { release: true }, screen, false],
+    ["a tool these rules do not know asks", "Teleport", {}, screen, true],
   ]
-  for (const [name, tool, input, expected] of cases) {
-    test(name, () => expect(assess(tool, input, elements).risky).toBe(expected))
+  for (const [name, tool, input, on, expected] of cases) {
+    test(name, () => expect(assess(tool, input, on).risky).toBe(expected))
   }
 
   test("the confirmation names the element and its window", () => {
-    expect(assess("Click", { loc: [812, 64] }, elements)).toEqual({
+    expect(assess("Click", { label: 5 }, screen)).toEqual({
       risky: true,
-      summary: 'Click button "Senden" in "Posteingang - max@example.com - Outlook"',
+      summary: 'Click schaltfläche "Senden" in "Posteingang – Outlook"',
     })
   })
+
+  test("Delete in File Explorer names the selected files", () => {
+    expect(assess("Shortcut", { shortcut: "Entf" }, screen)).toEqual({
+      risky: true,
+      summary: 'Press delete in "Downloads – Datei-Explorer" (deletes the selected files; selected: "dummy-token.txt")',
+    })
+  })
+})
+
+describe("dependsOnScreen", () => {
+  const cases: [string, Record<string, unknown>, boolean][] = [
+    ["Click", { loc: [1, 1] }, true],
+    ["MultiSelect", { labels: [1] }, true],
+    ["Type", { text: "x", press_enter: true }, true],
+    ["Type", { text: "x" }, false],
+    ["Shortcut", { shortcut: "Entf" }, true],
+    ["Shortcut", { shortcut: "ctrl+c" }, false],
+    ["Screenshot", {}, false],
+  ]
+  for (const [tool, input, expected] of cases) {
+    test(`${tool} ${JSON.stringify(input)}`, () => expect(dependsOnScreen(tool, input)).toBe(expected))
+  }
 })
 
 describe("normalizeShortcut", () => {
