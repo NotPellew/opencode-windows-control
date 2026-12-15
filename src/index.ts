@@ -261,6 +261,7 @@ export default {
     const statePath = companionStatePath()
     const compact = options.compact !== false
     const sessions = new Map<string, SessionState>()
+    const startedAt = new Map<string, number>()
     const state = (sessionID: string, agent: string, messageID: string): SessionState => {
       let s = sessions.get(sessionID)
       if (!s) {
@@ -421,6 +422,9 @@ export default {
 
     await ctx.tool.hook("execute.after", async (event: any) => {
       if (!event.tool.startsWith(prefix)) return
+      const started = startedAt.get(event.id)
+      startedAt.delete(event.id)
+      if (started !== undefined) debug({ event: "tool", sessionID: event.sessionID, tool: event.tool, ms: Date.now() - started })
       const tool = event.tool.slice(prefix.length)
       const s = state(event.sessionID, event.agent, event.messageID)
       if (CONTROLLING.has(tool)) s.holds = true
@@ -454,6 +458,8 @@ export default {
 
     await ctx.tool.hook("execute.before", async (event: any) => {
       if (!event.tool.startsWith(prefix)) return
+      // Debug-log timing: from the gate's check to the result, screen refreshes included.
+      if (process.env.OWC_PLUGIN_LOG) startedAt.set(event.id, Date.now())
       const tool = event.tool.slice(prefix.length)
       const input = (event.input ?? {}) as Record<string, unknown>
       const s = state(event.sessionID, event.agent, event.messageID)
