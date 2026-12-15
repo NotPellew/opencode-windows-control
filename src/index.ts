@@ -17,8 +17,8 @@ import {
   type CompanionState,
 } from "./gate.ts"
 import { compactView, openedWindow, windowList } from "./view.ts"
-import { planOpen } from "./open.ts"
-import { DESKTOP_PROMPT } from "./prompt.ts"
+import { planOpen, searchUrl } from "./open.ts"
+import { desktopPrompt } from "./prompt.ts"
 
 interface Options {
   /** MCP server name; tools appear as `<server>_<Tool>`. */
@@ -53,6 +53,11 @@ interface Options {
    * calls) instead of as direct tools. Every call inside still passes the same checks.
    */
   codemode?: boolean
+  /**
+   * Site searches the agent opens directly: name → URL with `{query}`, e.g.
+   * `{ "Jira": "https://jira.example.org/issues/?jql=text~%22{query}%22" }`.
+   */
+  searches?: Record<string, string>
 }
 
 // The permission action that risky desktop calls are checked against.
@@ -182,6 +187,12 @@ export default {
     if (process.platform !== "win32" && options.anyPlatform !== true && options.url === undefined) return
 
     const server = options.server ?? "windows"
+    // From the person's config: keep only name → text pairs; searchUrl checks each address.
+    const searches: Record<string, string> = Object.fromEntries(
+      Object.entries(typeof options.searches === "object" && options.searches !== null ? options.searches : {}).filter(
+        (entry): entry is [string, string] => typeof entry[1] === "string",
+      ),
+    )
     const agentID = options.agent ?? "desktop"
     const prefix = `${server}_`
 
@@ -229,7 +240,7 @@ export default {
         a.description = "Operates the Windows desktop: clicks, types and reads apps on screen"
         a.mode = "primary"
         a.color = "#2f81f7"
-        a.system = DESKTOP_PROMPT.replaceAll("{server}", server)
+        a.system = desktopPrompt(server, searches)
         // A screen that never shows the expected result must not loop forever.
         a.steps = options.steps ?? 60
         a.permissions = [
@@ -301,17 +312,24 @@ export default {
           name: "Open",
           options: { namespace: server, codemode: false },
           description:
-            "Open fast, without waiting: a web address (in Edge; inprivate: true for an InPrivate window), an ms-settings: page, shell:Downloads and other shell: folders, an existing folder path, or Notepad/Editor, Calculator/Rechner, Explorer, Paint, Edge, Settings. Returns the screen afterwards. For other programs use App.",
+            "Open fast, without waiting: a web address (in Edge; inprivate: true for an InPrivate window), an ms-settings: page, shell:Downloads and other shell: folders, an existing folder path, or Notepad/Editor, Calculator/Rechner, Explorer, Paint, Edge, Settings. With query, opens a configured site search's results. Returns the screen afterwards. For other programs use App.",
           input: {
             type: "object",
             properties: {
               target: { type: "string", description: "URL, ms-settings: page, shell: folder, folder path or app name" },
               inprivate: { type: "boolean", description: "Open a web address in an Edge InPrivate window" },
+              query: { type: "string", description: "Search words, with target set to a configured site search's name" },
             },
             required: ["target"],
           },
-          execute: async (input: { target: string; inprivate?: boolean }, context: any) => {
-            const plan = planOpen(String(input.target ?? ""), input.inprivate === true, edge, isFolder)
+          execute: async (input: { target: string; inprivate?: boolean; query?: string }, context: any) => {
+            let target = String(input.target ?? "")
+            if (typeof input.query === "string" && input.query.trim() !== "") {
+              const search = searchUrl(target, input.query, searches)
+              if (!search.ok) throw new Error(search.reason)
+              target = search.url
+            }
+            const plan = planOpen(target, input.inprivate === true, edge, isFolder)
             if (!plan.ok) throw new Error(plan.reason)
             const s = state(context.sessionID, context.agent, context.messageID)
             const look = async () => {

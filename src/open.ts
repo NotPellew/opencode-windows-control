@@ -54,3 +54,30 @@ export function planOpen(target: string, inprivate: boolean, edge: string, isFol
     reason: `Open handles web addresses, ms-settings: pages, shell: folders, existing folders and ${Object.keys(APPS).join(", ")}, edge, settings. Use App for "${t}".`,
   }
 }
+
+/**
+ * A site search the person configured: `searches` maps a site name to a URL with
+ * `{query}`, e.g. `{ "Jira": "https://jira.example.org/issues/?jql=text~%22{query}%22" }`.
+ * One Open of the result page replaces opening the site and typing into its search box.
+ */
+export function searchUrl(
+  site: string,
+  query: string,
+  searches: Readonly<Record<string, string>>,
+): { readonly ok: true; readonly url: string } | { readonly ok: false; readonly reason: string } {
+  const name = Object.keys(searches).find((key) => key.toLowerCase() === site.trim().toLowerCase())
+  const template = name === undefined ? undefined : searches[name]
+  if (template === undefined) {
+    const known = Object.keys(searches)
+    return {
+      ok: false,
+      reason: known.length > 0
+        ? `No search is set up for "${site}"; searches: ${known.join(", ")}. Otherwise open the site and use its search box.`
+        : "No site searches are set up; open the site and use its search box.",
+    }
+  }
+  if (!WEB_URL.test(template.replace("{query}", "x")) || !template.includes("{query}")) {
+    return { ok: false, reason: `The search for "${name}" is not an http(s) address with {query}.` }
+  }
+  return { ok: true, url: template.replaceAll("{query}", encodeURIComponent(query.trim())) }
+}

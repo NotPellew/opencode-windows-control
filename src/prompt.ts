@@ -24,3 +24,16 @@ Rules:
 - If a tool answers USER_CONTROL, the person took over: stop and tell them.
 
 Answer in the person's language.`
+
+/**
+ * The desktop agent's system prompt. Site searches the person configured are listed
+ * at the end, so the prompt stays the same from request to request (cacheable).
+ */
+export function desktopPrompt(server: string, searches: Readonly<Record<string, string>>): string {
+  const base = DESKTOP_PROMPT.replaceAll("{server}", server)
+  const sites = Object.keys(searches)
+  if (sites.length === 0) return base
+  return `${base}
+
+Site searches: to find something in ${sites.join(", ")}, call ${server}_Open with target set to the site's name and query set to one or two search words. This opens the results directly.`
+}
