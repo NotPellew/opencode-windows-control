@@ -81,6 +81,7 @@ class _Utterance:
 
     generation: int
     started: float
+    stop_epoch: int = 0  # Controller._stop_epoch when it began; a Stop since then drops it
     early_text: str = ""  # provisional text already sent, if any
     consumed: bool = False  # a stop word ended it; drop the final text
     partial: str = ""
@@ -105,8 +106,12 @@ class Controller:
         session_idle_s: float = 900,
         log_transcripts: bool = True,
         local: localintent.LocalActions | None = None,
+        kill_desktop: Callable[[], object] = lambda: None,
+        revive_desktop: Callable[[], object] = lambda: None,
     ) -> None:
         self.local = local
+        self._kill_desktop = kill_desktop  # last resort when the stopped state cannot be written
+        self._revive_desktop = revive_desktop  # undoes it before the next request
         self.oc = oc
         self.statefile = statefile
         self._release_desktop = release_desktop
@@ -143,6 +148,10 @@ class Controller:
         self.heard_provisional = False
         self.permission: dict | None = None
         self._held_permissions: list[dict] = []
+        self._released_for: set[str] = set()  # requests the desktop was handed back for
+        self._mode = Mode.FINAL
+        self._stop_epoch = 0  # counts Stops; work queued before one is dropped
+        self._run_cancelled = False  # the current run was stopped: its late events change nothing
         self._context_notes: list[str] = []  # local actions the model has not heard about
         self._tool_names: dict[str, str] = {}
         self._tool_started: dict[str, float] = {}
@@ -185,10 +194,11 @@ class Controller:
                 detail = self.answer
             buttons = []
             if self.permission is not None:
-                buttons += [Button("allow", T("allow"), "primary"), Button("deny", T("deny"))]
+                pid = str(self.permission.get("id", ""))
+                buttons += [Button("allow", T("allow"), "primary", pid), Button("deny", T("deny"), ref=pid)]
             buttons += [
-                Button("mute", T("unmute") if self.muted else T("mute")),
-                Button("toggle", T("turn_off") if self.listening else T("turn_on")),
+                Button("unmute", T("unmute")) if self.muted else Button("mute", T("mute")),
+                Button("turn_off", T("turn_off")) if self.listening else Button("turn_on", T("turn_on")),
                 Button("stop", T("stop"), "danger"),
             ]
             return View(
@@ -199,7 +209,10 @@ class Controller:
             )
 
     def _refresh(self) -> None:
-        self.on_view(self.view())
+        with self._lock:
+            self._release_held_permissions()
+            view = self.view()
+        self.on_view(view)
 
     @staticmethod
     def _permission_text(p: dict) -> str:
@@ -253,7 +266,7 @@ class Controller:
         with self._lock:
             self.speaking = speaking
             if speaking:
-                self._utt = _Utterance(self.audio_generation, time.monotonic())
+                self._utt = _Utterance(self.audio_generation, time.monotonic(), self._stop_epoch)
                 self._utt.metrics.speech_start = time.monotonic()
             elif self._utt is not None and not self._utt.partial:
                 pass
@@ -299,13 +312,16 @@ class Controller:
                     self.step = intent.describe()
                     self.answer = ""
                     log.info("local action from stable partial %r: %s", partial.stable, intent.kind)
-                    self._stopper.submit(self._safe, "local", lambda: self.local.run(intent))
+                    self._run_local(intent)
             if self.early_start and not utt.early_text and not utt.local and idle:
                 early = textrules.early_start_text(partial.stable)
             if early:
                 utt.early_text = early
                 utt.metrics.early_prompt = time.monotonic()
-                self._begin_run(Mode.PROVISIONAL)
+                if not self._begin_run(Mode.PROVISIONAL):
+                    utt.early_text = ""  # without the provisional gate on disk, wait for the final text
+                    early = None
+            if early:
                 self.phase = Phase.STARTING
                 self.step = ""
                 self.answer = ""
@@ -327,7 +343,14 @@ class Controller:
                 return  # muted or turned off while speaking: nothing heard is acted on
             utt.metrics.speech_end = heard.speech_end_time
             utt.metrics.endpoint = heard.endpoint_time
-        fast = self._streaming.final() if self._streaming is not None else None
+            self.transcribing = True  # until _final: approvals wait for the final text
+        self._refresh()
+        fast = None
+        if self._streaming is not None:
+            try:
+                fast = self._streaming.final()
+            except Exception:
+                log.exception("streaming final failed")
         use_fast = fast is not None and fast.text and (fast.confidence >= self.fast_final_confidence or self._recognize_final is None)
         if use_fast:
             assert fast is not None
@@ -337,10 +360,8 @@ class Controller:
             self._final(utt, fast.text, "vosk-stop")
             return
         if self._recognize_final is None:
+            self._final(utt, "", "none")
             return
-        with self._lock:
-            self.transcribing = True
-        self._refresh()
 
         def job() -> None:
             try:
@@ -348,8 +369,6 @@ class Controller:
             except Exception:
                 log.exception("speech recognition failed")
                 text, source = "", "error"
-            with self._lock:
-                self.transcribing = False
             self._final(utt, text, source)
 
         self._stt.submit(job)
@@ -357,7 +376,9 @@ class Controller:
     def _final(self, utt: _Utterance, text: str, source: str) -> None:
         now = time.monotonic()
         with self._lock:
-            if utt.generation != self.audio_generation or utt.consumed or not self.mic_active():
+            self.transcribing = False
+            if (utt.generation != self.audio_generation or utt.consumed or not self.mic_active()
+                    or utt.stop_epoch != self._stop_epoch):
                 self._refresh()
                 return
             m = utt.metrics
@@ -371,12 +392,20 @@ class Controller:
                 self.stop("voice")
                 return
             if textrules.is_noise(text):
-                if not utt.early_text:
-                    if self.heard_provisional:
-                        self.heard, self.heard_provisional = "", False
+                if self.heard_provisional:
+                    self.heard, self.heard_provisional = "", False
+                if utt.early_text:
+                    # Partial speech never becomes a final request: no final text, no run.
+                    log.info("no final text; cancelling the provisional start")
                     self._refresh()
+                    self.stop("no-final-text", Phase.IDLE)
                     return
-                text = utt.early_text
+                if utt.local:
+                    self._set_mode(Mode.FINAL)
+                    self._context_notes.append(utt.local[0].context())
+                    self.phase, self.step, self.answer = Phase.DONE, "", utt.local[0].describe()
+                self._refresh()
+                return
             self.heard, self.heard_provisional = text, False
             done_note = self._local_at_final(utt, text)
             if done_note is None:
@@ -388,7 +417,7 @@ class Controller:
                 text = f"{text}\n\n(Earlier, without you, the voice companion {earlier}.)"
             if done_note:
                 text = f"{text}\n\n(Already done by the voice companion: {done_note}. Continue from the current screen.)"
-            if utt.early_text and self.session_id and self.phase is not Phase.STOPPED:
+            if utt.early_text and self.session_id and not self._run_cancelled:
                 # The provisional start already runs; the full request steers it.
                 self._set_mode(Mode.FINAL)
                 m.final_prompt = now
@@ -409,6 +438,7 @@ class Controller:
                     self._net.submit(self._safe, "interrupt", lambda: self.oc.interrupt(sid))
                     if follow.text:
                         self._begin_run(Mode.FINAL)
+                        self.phase = Phase.WORKING
                         self._pending_metrics = m
                         self._send(follow.text, None)
                 else:
@@ -422,7 +452,6 @@ class Controller:
                 self._pending_metrics = m
                 m.final_prompt = now
                 self._send(text, None)
-            self._release_held_permissions()
         self._refresh()
 
     def _local_at_final(self, utt: _Utterance, text: str) -> str | None:
@@ -435,7 +464,7 @@ class Controller:
             intent = localintent.parse_prefix(text)
             if intent is not None and localintent.is_fully_covered(text, intent):
                 utt.metrics.local_action = time.monotonic()
-                self._stopper.submit(self._safe, "local", lambda: self.local.run(intent))
+                self._run_local(intent)
                 done.append(intent)
         if done and localintent.is_fully_covered(text, done[0]):
             self._begin_run(Mode.FINAL) if not utt.local else self._set_mode(Mode.FINAL)
@@ -455,51 +484,85 @@ class Controller:
         if jira is not None and self.local.jira_search_url:
             if not utt.metrics.local_action:
                 utt.metrics.local_action = time.monotonic()
-            self._stopper.submit(self._safe, "local", lambda: self.local.run(jira))
+            self._run_local(jira)
             done.append(jira)
         return "; ".join(i.context() for i in done)
 
     # ------------------------------------------------------------------ runs -----------
-    def _ensure_session(self) -> str:
-        if self.session_id and (self.session_idle_s <= 0 or time.monotonic() - self._last_activity < self.session_idle_s):
-            return self.session_id
-        sid = self.oc.create_session(self.agent, self.model, "Voice")
-        with self._lock:
-            self.session_id = sid
-        log.info("new session %s", sid)
-        return sid
+    def _session_usable(self) -> bool:
+        return bool(self.session_id) and (
+            self.session_idle_s <= 0 or time.monotonic() - self._last_activity < self.session_idle_s
+        )
 
-    def _begin_run(self, mode: Mode) -> None:
+    def _write_state(self, mode: Mode) -> bool:
+        """Tell the plugin how far this run may go. False if the file could not be written."""
+        if not self.session_id:
+            return True
+        try:
+            self.statefile.write(self.session_id, self.run, mode)
+            return True
+        except Exception as e:
+            log.error("could not write the state file (%s): %s", mode.value, e)
+            return False
+
+    def _begin_run(self, mode: Mode) -> bool:
         self.run += 1
+        self._run_cancelled = False
         self._tool_names.clear()
         self._text_parts.clear()
         self.error = ""
         self._mode = mode
-        if self.session_id:
-            self.statefile.write(self.session_id, self.run, mode)
+        return self._write_state(mode)
 
-    def _set_mode(self, mode: Mode) -> None:
+    def _set_mode(self, mode: Mode) -> bool:
         self._mode = mode
-        if self.session_id:
-            self.statefile.write(self.session_id, self.run, mode)
+        return self._write_state(mode)
 
-    def _send(self, text: str, delivery: str | None) -> None:
-        run = self.run
-        mode = getattr(self, "_mode", Mode.FINAL)
+    def _run_local(self, intent: localintent.Intent) -> None:
+        """Carry out a local action on a worker, unless a Stop comes first."""
+        epoch = self._stop_epoch
+        local = self.local
+        assert local is not None
 
         def go() -> None:
             with self._lock:
-                if self.run != run or self.phase is Phase.STOPPED:
-                    return  # stopped or superseded before it left
-                created = self.session_id is None or (
-                    self.session_idle_s > 0 and time.monotonic() - self._last_activity >= self.session_idle_s
-                )
-            sid = self._ensure_session()
+                if self._stop_epoch != epoch:
+                    log.info("local action dropped after stop: %s", intent.kind)
+                    return
+            local.run(intent)
+
+        self._stopper.submit(self._safe, "local", go)
+
+    def _send(self, text: str, delivery: str | None) -> None:
+        run = self.run
+        mode = self._mode
+
+        def current() -> bool:
+            return self.run == run and not self._run_cancelled
+
+        def go() -> None:
             with self._lock:
+                if not current():
+                    return  # stopped or superseded before it left
+                sid = self.session_id if self._session_usable() else None
+            if sid is None:
+                new = self.oc.create_session(self.agent, self.model, "Voice")
+                with self._lock:
+                    if not current():
+                        log.info("session %s created after a stop; not used", new)
+                        return  # the stopped session keeps its gate in the state file
+                    self.session_id = sid = new
+                log.info("new session %s", sid)
+            with self._lock:
+                if not current():
+                    return
                 self._last_activity = time.monotonic()
-                if created or self.statefile.session_id != sid:
-                    self.statefile.write(sid, self.run, mode)
-                if self.run != run or self.phase is Phase.STOPPED:
+                if self.statefile.session_id != sid or self.statefile.run != run:
+                    if not self._write_state(mode):
+                        raise RuntimeError("state file not writable")
+            self._revive_desktop()
+            with self._lock:
+                if not current():
                     return
             self.oc.prompt(sid, text, delivery)
 
@@ -511,30 +574,32 @@ class Controller:
         except Exception as e:
             log.warning("%s failed: %s", what, e)
             with self._lock:
-                if what == "prompt" and self.phase is not Phase.STOPPED:
+                if what == "prompt" and not self._run_cancelled:
                     self.phase = Phase.FAILED
                     self.error = f"{T('send_failed')}: {e}"
             self._refresh()
 
     # ------------------------------------------------------------------ stop -----------
-    def stop(self, reason: str) -> None:
-        """Cancel everything at once, without waiting for the model."""
+    def stop(self, reason: str, phase: Phase = Phase.STOPPED) -> None:
+        """Cancel everything at once, without waiting for the model.
+
+        Also cancels a provisional start that never got its final text (phase IDLE then).
+        """
         t0 = time.monotonic()
         with self._lock:
             sid = self.session_id
             run = self.run
-            self.phase = Phase.STOPPED
+            self.phase = phase
             self.step = ""
             self.permission = None
             self._held_permissions.clear()
             self._pending_metrics = None
+            self._stop_epoch += 1
+            self._run_cancelled = True
             if self._utt is not None:
                 self._utt.consumed = True
             self._mode = Mode.STOPPED
-            if sid:
-                self.statefile.write(sid, run, Mode.STOPPED)  # the plugin refuses desktop calls from here on
         log.info("STOP (%s) run %d", reason, run)
-        self._refresh()
         record: dict = {"reason": reason, "run": run, "t0": t0}
         self.stop_log.append(record)
 
@@ -546,11 +611,21 @@ class Controller:
                 record[name] = {"ms": int((time.monotonic() - t0) * 1000), "error": str(e)[:120]}
             log.info("stop step %s: %s", name, record[name])
 
+        if sid:
+            try:
+                self.statefile.write(sid, run, Mode.STOPPED)  # the plugin refuses desktop calls from here on
+            except Exception as e:
+                # The gate cannot be closed: take the desktop tools away instead. The rest of
+                # the cancellation goes out regardless.
+                log.error("could not write the stopped state (%s); stopping Windows-MCP", e)
+                record["statefile"] = {"error": str(e)[:120]}
+                self._stopper.submit(timed, "kill_desktop", self._kill_desktop)
         self._stopper.submit(timed, "release_desktop", self._release_desktop)
         if sid:
             self._stopper.submit(timed, "interrupt", lambda: self.oc.interrupt(sid))
             self._stopper.submit(timed, "reject_permissions", lambda: self._reject_all(sid))
             self._stopper.submit(timed, "cancel_inbox", lambda: self._cancel_inbox(sid))
+        self._refresh()
 
     def _reject_all(self, sid: str) -> int:
         n = 0
@@ -568,11 +643,15 @@ class Controller:
         return n
 
     # ------------------------------------------------------------------ approval -------
-    def answer_permission(self, allow: bool, injected: bool = False) -> None:
+    def answer_permission(self, allow: bool, injected: bool = False, request_id: str | None = None) -> None:
+        """The person's answer to the request shown (`request_id`: the one the button was drawn for)."""
         with self._lock:
             p = self.permission
             sid = self.session_id
             if p is None or sid is None:
+                return
+            if request_id is not None and p.get("id") != request_id:
+                log.warning("ignored an answer to request %s: %s is shown now", request_id, p.get("id"))
                 return
             if allow and injected:
                 log.warning("refusing an injected approval")
@@ -580,14 +659,40 @@ class Controller:
             self.permission = None
             if self.phase is Phase.APPROVAL:
                 self.phase = Phase.WORKING
+            epoch = self._stop_epoch
         log.info("permission %s: %s", "allowed once" if allow else "denied", p.get("resources"))
-        self._stopper.submit(self._safe, "permission", lambda: self.oc.reply_permission(sid, p["id"], "once" if allow else "reject"))
+
+        def reply() -> None:
+            with self._lock:
+                still = self._stop_epoch == epoch
+            if allow and not still:
+                log.info("approval dropped: stopped before it was sent")
+                return  # the stop path rejects it
+            self.oc.reply_permission(sid, p["id"], "once" if allow else "reject")
+
+        self._stopper.submit(self._safe, "permission", reply)
         self._refresh()
 
     def _release_held_permissions(self) -> None:
-        if self._held_permissions and self.permission is None and self.phase is not Phase.STOPPED:
-            self.permission = self._held_permissions.pop(0)
-            self.phase = Phase.APPROVAL
+        """Show the next held approval once it may be shown (lock held): never during speech or
+        transcription, never for a provisional request, and only after the desktop was handed back."""
+        if (self.permission is not None or self._run_cancelled or self.speaking or self.transcribing
+                or self._utt is not None or self._mode is Mode.PROVISIONAL):
+            return
+        for i, p in enumerate(self._held_permissions):
+            if p.get("id") in self._released_for:
+                self.permission = self._held_permissions.pop(i)
+                self.phase = Phase.APPROVAL
+                return
+
+    def _release_for(self, pid: str) -> None:
+        try:
+            self._release_desktop()
+        except Exception as e:
+            log.warning("release before an approval failed: %s", e)
+        with self._lock:
+            self._released_for.add(pid)
+        self._refresh()
 
     # ------------------------------------------------------------------ events ---------
     def on_event(self, ev: Event) -> None:
@@ -599,21 +704,17 @@ class Controller:
         d = ev.data
         with self._lock:
             self.events_seen.append(kind)
-            stopped = self.phase is Phase.STOPPED
+            stopped = self._run_cancelled
             if kind == "permission.asked":
+                pid = str(d.get("id", ""))
                 if stopped:
-                    self._stopper.submit(self._safe, "permission", lambda: self.oc.reply_permission(sid, d["id"], "reject", "Stopped by the person."))
+                    self._stopper.submit(self._safe, "permission", lambda: self.oc.reply_permission(sid, pid, "reject", "Stopped by the person."))
                     return
-                # Hand the desktop back before asking, so the person can use mouse and keyboard.
-                self._stopper.submit(self._safe, "release", self._release_desktop)
-                if self.speaking or getattr(self, "_mode", Mode.FINAL) is Mode.PROVISIONAL or self.transcribing:
-                    self._held_permissions.append(d)  # shown once the request is final
-                    log.info("permission held until the request is final: %s", d.get("resources"))
-                elif self.permission is None:
-                    self.permission = d
-                    self.phase = Phase.APPROVAL
-                else:
-                    self._held_permissions.append(d)
+                if (self.permission or {}).get("id") == pid or any(p.get("id") == pid for p in self._held_permissions):
+                    return  # already known (reconcile after a reconnect)
+                # Shown once the desktop is handed back and the request is final (see _release_held_permissions).
+                self._held_permissions.append(d)
+                self._stopper.submit(self._release_for, pid)
             elif kind == "permission.replied":
                 rid = d.get("requestID")
                 if self.permission and self.permission.get("id") == rid:
@@ -621,7 +722,6 @@ class Controller:
                     if self.phase is Phase.APPROVAL:
                         self.phase = Phase.WORKING
                 self._held_permissions = [p for p in self._held_permissions if p.get("id") != rid]
-                self._release_held_permissions()
             elif stopped:
                 if kind in ("session.execution.interrupted", "session.execution.failed", "session.execution.succeeded"):
                     log.info("run ended after stop: %s", kind)

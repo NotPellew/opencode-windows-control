@@ -302,8 +302,11 @@ class RemoteStreamingRecognizer:
                 if left <= 0:
                     break
                 state.cond.wait(left)
-            text = state.text()
-            conf = float(np.mean(state.confidences)) if state.confidences else 0.0
+            # Only finished turns count: an interim left over (timeout, error, close) is
+            # partial speech and must not become a request. Empty lets the caller fall back.
+            complete = not state.error and not state.interim and bool(state.turns)
+            text = state.text() if complete else ""
+            conf = float(np.mean(state.confidences)) if state.confidences and complete else 0.0
         session.close()
         return FastFinal(text=text, language=self._label(), confidence=conf)
 

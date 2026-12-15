@@ -34,12 +34,15 @@ class FakeOpenCode:
         self.pending_inbox: list[dict] = []
         self.fail_prompt: Exception | None = None
         self.instructions: list[tuple] = []
+        self.session_gate: threading.Event | None = None  # when set, create_session waits for it
 
     def _mode(self) -> str:
         data = self._state.read()
         return data["mode"] if data else "missing"
 
     def create_session(self, agent, model, title) -> str:
+        if self.session_gate is not None:
+            assert self.session_gate.wait(5), "the test never opened the session gate"
         with self._lock:
             self.sessions.append((agent, model, title))
         return SID
@@ -90,23 +93,32 @@ class FakeLocal:
 
 
 class Rig:
-    def __init__(self, tmp_path, local: FakeLocal | None = None) -> None:
+    def __init__(self, tmp_path, local: FakeLocal | None = None, streaming=None) -> None:
         self.state = StateFile(tmp_path / "state.json")
         self.oc = FakeOpenCode(self.state)
         self.mic: list[bool] = []
         self.released = 0
+        self.release_gate: threading.Event | None = None  # when set, the desktop release waits for it
+        self.killed = 0
         self.text = ""  # what the recognizer will return
         self.gate: threading.Event | None = None  # when set, recognition waits for it
         self._generation = 0
         self.ctl = Controller(
             self.oc, self.state, self._release, self.mic.append, self._next_generation,
-            streaming=None, recognize_final=self._recognize, local=local,
+            streaming=streaming, recognize_final=None if streaming else self._recognize, local=local,
+            kill_desktop=self._kill,
         )
         self.ctl.set_listening(True)
 
     def _release(self) -> str:
+        if self.release_gate is not None:
+            assert self.release_gate.wait(5), "the test never opened the release gate"
         self.released += 1
         return "released"
+
+    def _kill(self) -> str:
+        self.killed += 1
+        return "killed"
 
     def _next_generation(self) -> int:
         self._generation += 1
@@ -145,8 +157,15 @@ class Rig:
     def event(self, kind: str, **data) -> None:
         self.ctl.on_event(Event(kind, {"sessionID": SID, **data}))
 
-    def ask_permission(self, request_id: str = "per_1") -> None:
+    def ask_permission(self, request_id: str = "per_1", wait_release: bool = True) -> None:
+        """The agent asks; by default returns once the desktop was handed back for it."""
         self.event("permission.asked", id=request_id, action="desktop_confirm", resources=["Delete the file"])
+        if wait_release:
+            end = time.monotonic() + 2
+            while request_id not in self.ctl._released_for:
+                assert time.monotonic() < end, "the desktop was never released for the request"
+                time.sleep(0.005)
+            self.ctl._refresh()
 
     def mode(self) -> str | None:
         data = self.state.read()
@@ -157,15 +176,16 @@ class Rig:
 def make_rig(tmp_path):
     rigs: list[Rig] = []
 
-    def make(local: FakeLocal | None = None) -> Rig:
-        rig = Rig(tmp_path, local)
+    def make(local: FakeLocal | None = None, streaming=None) -> Rig:
+        rig = Rig(tmp_path, local, streaming)
         rigs.append(rig)
         return rig
 
     yield make
     for r in rigs:
-        if r.gate is not None:
-            r.gate.set()
+        for gate in (r.gate, r.release_gate, r.oc.session_gate):
+            if gate is not None:
+                gate.set()
         r.ctl.close()
 
 
@@ -363,7 +383,7 @@ def test_events_after_stop_change_neither_phase_nor_answer(rig, wait_until):
 def test_a_permission_asked_after_stop_is_rejected_and_never_shown(rig, wait_until):
     start_request(rig, wait_until)
     rig.ctl.stop("test")
-    rig.ask_permission("per_late")
+    rig.ask_permission("per_late", wait_release=False)
     wait_until(lambda: (SID, "per_late", "reject") in rig.oc.replies, what="the rejection")
     assert rig.ctl.permission is None
     assert rig.ctl.phase is Phase.STOPPED
@@ -523,7 +543,12 @@ def test_after_a_reconnect_pending_permissions_are_shown_again(rig, wait_until):
         {"id": "per_9", "sessionID": SID, "action": "desktop_confirm", "resources": ["Send the mail"]}
     ]
     rig.ctl.on_reconnect()
+    wait_until(lambda: rig.ctl.permission is not None, what="the approval")
     assert rig.ctl.permission["id"] == "per_9"
+    rig.ctl.on_reconnect()  # a second reconcile does not queue it twice
+    rig.event("permission.replied", requestID="per_9")
+    rig.ctl._refresh()
+    assert rig.ctl.permission is None
 
 
 # ---------------------------------------------------------------------- local actions --------
@@ -581,3 +606,165 @@ def test_a_jira_request_without_a_search_url_goes_to_the_model_untouched(make_ri
     rig.settle()
     assert rig.oc.prompts[0][1] == "Suche das Jira-Ticket über Login Fehler"
     assert local.intents == []
+
+
+# ---------------------------------------------------------------------- review findings -----
+class FakeStreaming:
+    """Partials and a final the test sets; stands in for the streaming recognizer."""
+
+    def __init__(self) -> None:
+        self.text = ""
+        self.final_text = ""
+
+    def reset(self) -> None:
+        pass
+
+    def accept(self, samples):
+        from owc_voice.streaming import Partial
+
+        return Partial(text=self.text, language="de", stable=self.text) if self.text else None
+
+    def any_partial(self) -> dict[str, str]:
+        return {"de": self.text}
+
+    def stable_prefixes(self) -> dict[str, str]:
+        return {"de": self.text}
+
+    def final(self):
+        from owc_voice.streaming import FastFinal
+
+        return FastFinal(self.final_text, "de", 1.0 if self.final_text else 0.0)
+
+
+def test_a_stop_during_transcription_drops_the_late_transcript(rig, wait_until):
+    rig.gate = threading.Event()
+    rig.say(REQUEST)
+    assert rig.ctl.transcribing
+    rig.ctl.stop("button")
+    rig.gate.set()
+    rig.settle()
+    rig.settle()
+    assert rig.oc.prompts == []
+    assert rig.ctl.phase is Phase.STOPPED
+    assert rig.mode() is None or rig.mode() == "stopped"
+
+
+def test_a_local_action_queued_before_a_stop_never_runs(make_rig, wait_until):
+    local = FakeLocal()
+    rig = make_rig(local)
+    block = threading.Event()
+    for _ in range(4):  # occupy every worker so the local action waits in the queue
+        rig.ctl._stopper.submit(block.wait, 5)
+    rig.say("Navigate to my Downloads folder")
+    rig.ctl.stop("button")
+    block.set()
+    rig.ctl._stopper.submit(lambda: None).result(timeout=2)
+    time.sleep(0.05)
+    assert local.intents == []
+
+
+def test_stop_still_cancels_when_the_state_file_cannot_be_written(rig, wait_until):
+    start_request(rig, wait_until)
+    rig.ask_permission("per_1")
+    rig.oc.pending_permissions = [{"id": "per_1"}]
+
+    def locked(*args):
+        raise PermissionError("locked")
+
+    rig.state.write = locked
+    rig.ctl.stop("button")
+    assert rig.ctl.phase is Phase.STOPPED
+    wait_until(lambda: rig.oc.interrupts == [SID], what="the interrupt")
+    wait_until(lambda: rig.oc.replies == [(SID, "per_1", "reject")], what="the rejection")
+    wait_until(lambda: rig.killed == 1, what="Windows-MCP stopped, as the gate could not be closed")
+
+
+@pytest.mark.parametrize("final_text", ["", "Untertitel der Amara.org-Community"])
+def test_partial_speech_never_becomes_a_final_request(make_rig, wait_until, final_text):
+    streaming = FakeStreaming()
+    rig = make_rig(streaming=streaming)
+    rig.ctl.on_speaking(True)
+    streaming.text = "Öffne den Rechner und"  # a complete first clause: the provisional start goes out
+    rig.ctl.on_voice(np.zeros(1600, dtype=np.float32), True)
+    wait_until(lambda: rig.oc.prompts, what="the provisional prompt")
+    assert rig.mode() == "provisional"
+    streaming.final_text = final_text  # the recognizer has no final text for the rest
+    rig.ctl.on_speaking(False)
+    rig.ctl.on_utterance(rig.heard())
+    rig.settle()
+    assert len(rig.oc.prompts) == 1  # nothing final was sent
+    assert rig.mode() == "stopped"  # the provisional run may not act any further
+    wait_until(lambda: rig.oc.interrupts == [SID], what="the provisional run's interrupt")
+    assert rig.ctl.phase is Phase.IDLE
+
+
+def test_an_answer_for_a_replaced_request_is_ignored(rig, wait_until):
+    start_request(rig, wait_until)
+    rig.ask_permission("per_1")
+    rig.event("permission.replied", requestID="per_1")  # answered elsewhere; per_2 replaces it
+    rig.ask_permission("per_2")
+    rig.ctl.answer_permission(True, request_id="per_1")  # the click was on the button drawn for per_1
+    rig.settle()
+    time.sleep(0.05)
+    assert rig.oc.replies == []
+    assert rig.ctl.permission["id"] == "per_2"
+
+
+def test_an_approval_queued_before_a_stop_is_not_sent(rig, wait_until):
+    start_request(rig, wait_until)
+    rig.ask_permission("per_1")
+    block = threading.Event()
+    for _ in range(4):
+        rig.ctl._stopper.submit(block.wait, 5)
+    rig.ctl.answer_permission(True, request_id="per_1")
+    rig.oc.pending_permissions = [{"id": "per_1"}]
+    rig.ctl.stop("button")
+    block.set()
+    wait_until(lambda: rig.oc.replies, what="the stop's rejection")
+    rig.ctl._stopper.submit(lambda: None).result(timeout=2)
+    time.sleep(0.05)
+    assert (SID, "per_1", "once") not in rig.oc.replies
+
+
+def test_an_approval_is_shown_only_after_the_desktop_was_handed_back(rig, wait_until):
+    start_request(rig, wait_until)
+    rig.release_gate = threading.Event()
+    rig.ask_permission("per_1", wait_release=False)
+    time.sleep(0.05)
+    assert rig.ctl.permission is None  # the agent may still hold mouse and keyboard
+    rig.release_gate.set()
+    wait_until(lambda: rig.ctl.permission is not None, what="the approval")
+
+
+def test_an_approval_waits_while_the_person_speaks_after_another_reply(rig, wait_until):
+    start_request(rig, wait_until)
+    rig.ask_permission("per_1")
+    rig.ask_permission("per_2")
+    rig.ctl.on_speaking(True)
+    rig.event("permission.replied", requestID="per_1")
+    assert rig.ctl.permission is None
+    rig.finish_utterance("Schreibe noch eine Notiz")
+    wait_until(lambda: rig.ctl.permission is not None, what="the held approval")
+    assert rig.ctl.permission["id"] == "per_2"
+
+
+def test_an_empty_transcript_releases_a_held_approval(rig, wait_until):
+    start_request(rig, wait_until)
+    rig.ctl.on_speaking(True)
+    rig.ask_permission("per_1")
+    assert rig.ctl.permission is None
+    rig.finish_utterance("")
+    wait_until(lambda: rig.ctl.permission is not None, what="the held approval")
+
+
+def test_a_session_created_after_a_stop_is_not_used(rig, wait_until):
+    rig.oc.session_gate = threading.Event()
+    rig.say(REQUEST)
+    wait_until(lambda: rig.ctl.phase is Phase.WORKING, what="the run")
+    rig.ctl.stop("button")
+    rig.oc.session_gate.set()
+    rig.settle()
+    rig.settle()
+    assert rig.oc.prompts == []
+    assert rig.ctl.session_id is None
+    assert rig.mode() in (None, "stopped")

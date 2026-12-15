@@ -102,11 +102,17 @@ class McpHttpClient:
             if "error" in msg:
                 raise RuntimeError(f"{name}: {msg['error']}")
             result = msg["result"]
+            if result.get("isError"):
+                raise RuntimeError(f"{name}: {json.dumps(result.get('content'), ensure_ascii=False)[:200]}")
             return result.get("structuredContent") or {"content": result.get("content")}
 
 
 class _SessionGone(Exception):
     pass
+
+
+# Windows-MCP control states in which the AI does not hold the desktop ("ai" is the one that does).
+RELEASED_STATES = frozenset({"ready", "user", "disabled", "unavailable"})
 
 
 class WindowsMcp:
@@ -123,6 +129,7 @@ class WindowsMcp:
         self._proc: subprocess.Popen | None = None
         self._client = McpHttpClient(self.url, self.key)
         self._restart_lock = threading.Lock()
+        self.killed = False  # stopped on purpose until revive()
 
     def start(self, wait_s: float = 30.0) -> None:
         env = dict(os.environ)
@@ -161,20 +168,46 @@ class WindowsMcp:
 
     def release(self, timeout: float = 1.5) -> str:
         """Hand desktop control back to the person. Returns how it was done."""
+        if self.killed:
+            return "killed"
         try:
             state = self._client.call("ControlStatus", {"release": True}, timeout=timeout)
+            if state.get("state") not in RELEASED_STATES:
+                raise RuntimeError(f"still {state.get('state')!r} after release")
             log.info("windows-mcp control released: state=%s", state.get("state"))
             return f"released:{state.get('state')}"
         except Exception as e:
+            if self.killed:
+                return "killed"
             log.warning("ControlStatus(release) failed (%s); restarting windows-mcp", e)
             self.restart()
             return "restarted"
 
     def restart(self) -> None:
         with self._restart_lock:
+            if self.killed:
+                return
             if self._proc is not None:
                 kill_tree(self._proc)  # its input hooks die with it
             self.start()
+
+    def kill(self) -> str:
+        """Take the desktop tools away (and their input hooks) until revive()."""
+        with self._restart_lock:
+            self.killed = True
+            if self._proc is not None:
+                kill_tree(self._proc)
+                self._proc = None
+        log.warning("windows-mcp stopped")
+        return "killed"
+
+    def revive(self) -> None:
+        with self._restart_lock:
+            if not self.killed:
+                return
+            self.killed = False
+            self.start()
+        log.info("windows-mcp started again")
 
     def stop(self) -> None:
         if self._proc is not None:

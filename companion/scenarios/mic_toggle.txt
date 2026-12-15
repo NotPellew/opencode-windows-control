@@ -6,6 +6,6 @@ unmute
 click mute
 sleep 1
 unmute
-click toggle
+click turn_off
 sleep 1
 on

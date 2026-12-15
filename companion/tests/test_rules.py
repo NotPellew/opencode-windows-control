@@ -98,3 +98,12 @@ def test_jira_search(text, topic):
 @pytest.mark.parametrize("text", ["", "Untertitel im Auftrag des ZDF", "Vielen Dank fürs Zuschauen!"])
 def test_noise(text):
     assert tr.is_noise(text)
+
+
+def test_a_new_note_never_reuses_an_existing_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(li.time, "strftime", lambda fmt: "2026-01-01 10-00-00")
+    first = li.new_note(tmp_path)
+    first.write_text("Hallo", encoding="utf-8")
+    second = li.new_note(tmp_path)  # same second
+    assert second != first
+    assert (first.read_text(encoding="utf-8"), second.read_text(encoding="utf-8")) == ("Hallo", "")

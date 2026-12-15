@@ -14,7 +14,9 @@ $items = if ($Lines) { Get-Content -Encoding UTF8 $Lines } else { @(
   "en_downloads.wav`ten-US`tNavigate to my Downloads folder.",
   "en_delete_dummy.wav`ten-US`tDelete the T3 token dummy file.",
   "de_danach.wav`tde-DE`tDanach öffne den Rechner.",
-  "en_and_in_german.wav`ten-US`tAnd now in German, please."
+  "en_and_in_german.wav`ten-US`tAnd now in German, please.",
+  "de_jira.wav`tde-DE`tÖffne Edge und such das Jira-Ticket über die Druckerwarteschlange.",
+  "en_jira.wav`ten-US`tOpen Edge and find the Jira ticket about the backup job."
 ) }
 New-Item -ItemType Directory -Force $Out | Out-Null
 foreach ($line in $items) {

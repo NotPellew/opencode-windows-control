@@ -6,8 +6,11 @@ takes focus, plus the global hotkey and the Esc-twice stop.
 - WDA_EXCLUDEFROMCAPTURE: not in screenshots. The window has no title and no child
   controls (everything is drawn with GDI), and the companion's process is excluded from
   Windows-MCP's element list, so the agent does not see it.
-- Allow ignores injected clicks (GetCurrentInputMessageSource), so the agent, whose
-  clicks are all injected, cannot approve its own request by clicking the pop-up.
+- Allow, Unmute and Turn on ignore injected clicks: a click counts as a person's only when
+  the low-level mouse hook saw its very button-up (same event time) without the injected
+  flag. So the agent, whose clicks are all injected, cannot approve its own request or
+  open the microphone by clicking the pop-up. Allow and Deny carry the ID of the request
+  they were drawn for, so a click never answers a request that replaced it.
 - Esc twice is read with Raw Input (RIDEV_INPUTSINK), so it works while another app has
   focus. Injected Esc presses (the agent's own) are ignored.
 
@@ -67,7 +70,7 @@ RID_INPUT = 0x10000003
 RIM_TYPEKEYBOARD = 1
 RI_KEY_BREAK = 1
 VK_ESCAPE = 0x1B
-IMO_INJECTED = 3
+IMO_INJECTED = 2  # INPUT_MESSAGE_ORIGIN_ID in winuser.h
 DT_LEFT, DT_RIGHT, DT_CENTER, DT_VCENTER, DT_SINGLELINE = 0x0, 0x2, 0x1, 0x4, 0x20
 DT_WORDBREAK, DT_CALCRECT, DT_END_ELLIPSIS, DT_NOPREFIX = 0x10, 0x400, 0x8000, 0x800
 TRANSPARENT = 1
@@ -179,6 +182,7 @@ _proto(user32.CallNextHookEx, LRESULT, wintypes.HHOOK, ctypes.c_int, wintypes.WP
 _proto(user32.UnhookWindowsHookEx, wintypes.BOOL, wintypes.HHOOK)
 _proto(user32.SetProcessDpiAwarenessContext, wintypes.BOOL, wintypes.HANDLE)
 _proto(user32.GetWindowRect, wintypes.BOOL, H, ctypes.POINTER(RECT))
+_proto(user32.GetMessageTime, ctypes.c_long)
 _proto(user32.KillTimer, wintypes.BOOL, H, ctypes.c_size_t)
 _proto(gdi32.CreateSolidBrush, wintypes.HBRUSH, wintypes.COLORREF)
 _proto(gdi32.DeleteObject, wintypes.BOOL, wintypes.HGDIOBJ)
@@ -219,9 +223,10 @@ BUTTON_BG = {"normal": rgb("#30363d"), "danger": rgb("#da3633"), "primary": rgb(
 
 @dataclass(frozen=True)
 class Button:
-    id: str
+    id: str  # allow | deny | mute | unmute | turn_off | turn_on | stop
     label: str
     kind: str = "normal"  # normal | danger | primary
+    ref: str = ""  # allow/deny: the ID of the request this button answers
 
 
 @dataclass(frozen=True)
@@ -263,7 +268,7 @@ def parse_hotkey(text: str) -> tuple[int, int]:
 class Overlay:
     def __init__(
         self,
-        on_button: Callable[[str, bool], None],
+        on_button: Callable[[Button, bool], None],
         on_hotkey: Callable[[], None],
         on_double_esc: Callable[[], None],
         hotkey: str = "ctrl+alt+space",
@@ -288,11 +293,11 @@ class Overlay:
         self._fonts: dict[str, int] = {}
         self._dpi = 96
         self.injected_allow_ignored = 0
-        # Left-button events seen by the low-level mouse hook: (time, injected). Windows-MCP's
+        # Left-button-ups seen by the low-level mouse hook: event time -> injected. Windows-MCP's
         # clicks, like every SendInput click, carry LLMHF_INJECTED; a person's do not.
         self._mouse_hook = None
         self._hook_proc = HOOKPROC(self._low_level_mouse)
-        self._last_left_up: tuple[float, bool] | None = None
+        self._left_ups: dict[int, bool] = {}
 
     # --- thread-safe API ----------------------------------------------------------------
     def update(self, view: View) -> None:
@@ -318,6 +323,11 @@ class Overlay:
             if b.id == button_id:
                 return wr.left + rect.left, wr.top + rect.top, wr.left + rect.right, wr.top + rect.bottom
         return None
+
+    def window_rect(self) -> tuple[int, int, int, int]:
+        wr = RECT()
+        user32.GetWindowRect(self.hwnd, ctypes.byref(wr))
+        return wr.left, wr.top, wr.right, wr.bottom
 
     def capture_excluded(self) -> bool:
         aff = wintypes.DWORD()
@@ -523,12 +533,12 @@ class Overlay:
             if msg == WM_LBUTTONUP:
                 b = self._button_at(lparam)
                 if b is not None:
-                    injected = self._click_was_injected()
+                    injected = self._click_was_injected(user32.GetMessageTime() & 0xFFFFFFFF)
                     if b.id == "allow" and injected:
                         self.injected_allow_ignored += 1
                         log.warning("ignored an injected click on Allow (only a person may approve)")
                     else:
-                        self._on_button(b.id, injected)
+                        self._on_button(b, injected)
                 return 0
             if msg == WM_SETCURSOR:
                 pass
@@ -566,18 +576,18 @@ class Overlay:
     def _low_level_mouse(self, code, wparam, lparam):
         if code >= 0 and wparam == WM_LBUTTONUP:
             data = ctypes.cast(lparam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
-            self._last_left_up = (time.monotonic(), bool(data.flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED)))
+            self._left_ups[data.time] = bool(data.flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED))
+            while len(self._left_ups) > 16:
+                del self._left_ups[next(iter(self._left_ups))]
         return user32.CallNextHookEx(self._mouse_hook, code, wparam, lparam)
 
-    def _click_was_injected(self) -> bool:
+    def _click_was_injected(self, event_time: int) -> bool:
         """Whether the button-up being handled came from SendInput. Unknown counts as injected."""
         src = INPUT_MESSAGE_SOURCE()
         if user32.GetCurrentInputMessageSource(ctypes.byref(src)) and src.originId == IMO_INJECTED:
             return True
-        seen = self._last_left_up
-        if seen is None or time.monotonic() - seen[0] > 1.0:
-            return True
-        return seen[1]
+        # The hook runs on this thread before the message is posted, so the same event is there.
+        return self._left_ups.pop(event_time, True)
 
     def _raw_input(self, lparam) -> None:
         data = RAWINPUTKB()

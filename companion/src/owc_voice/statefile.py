@@ -43,7 +43,6 @@ class StateFile:
 
     def write(self, session_id: str, run: int, mode: Mode) -> None:
         with self._lock:
-            self.session_id, self.run, self.mode = session_id, run, mode
             payload = {"sessionID": session_id, "run": run, "mode": mode.value, "updatedAt": int(time.time() * 1000)}
             self.path.parent.mkdir(parents=True, exist_ok=True)
             fd, tmp = tempfile.mkstemp(prefix="state.", suffix=".tmp", dir=self.path.parent)
@@ -54,6 +53,8 @@ class StateFile:
                 for attempt in range(20):
                     try:
                         os.replace(tmp, self.path)
+                        # What is in memory is what is on disk.
+                        self.session_id, self.run, self.mode = session_id, run, mode
                         break
                     except PermissionError:  # a reader has the file open without sharing delete
                         time.sleep(0.005 * (attempt + 1))

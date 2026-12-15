@@ -226,6 +226,8 @@ class App:
             oc, StateFile(), release, self._set_mic, self._new_generation, streaming, recognize,
             agent=s.agent, model=model, fast_final_confidence=s.fast_final_confidence, early_start=s.early_start,
             session_idle_s=s.session_idle_minutes * 60, log_transcripts=s.log_transcripts, local=local,
+            kill_desktop=self.wm.kill if self.wm else (lambda: None),
+            revive_desktop=self.wm.revive if self.wm else (lambda: None),
         )
         self.controller = c
         c.on_view = self.overlay.update if self.overlay else (lambda v: None)
@@ -280,24 +282,23 @@ class App:
         self._mic_exec.submit(apply)
 
     # --- pop-up callbacks (main thread) -------------------------------------------------
-    def on_button(self, button: str, injected: bool) -> None:
+    def on_button(self, button: Button, injected: bool) -> None:
         c = self.controller
-        log.info("button %s%s", button, " (injected)" if injected else "")
-        if button == "quit":
-            self.overlay and self.overlay.close()
-            return
+        log.info("button %s%s", button.id, " (injected)" if injected else "")
         if c is None:
             return
-        if button == "stop":
+        if injected and button.id in ("allow", "unmute", "turn_on"):
+            # Only a person may approve or open the microphone; the agent's clicks are injected.
+            log.warning("ignored an injected click on %s", button.id)
+            return
+        if button.id == "stop":
             c.stop("button")
-        elif button == "mute":
-            c.set_muted(not c.muted)
-        elif button == "toggle":
-            c.toggle_listening()
-        elif button == "allow":
-            c.answer_permission(True, injected)
-        elif button == "deny":
-            c.answer_permission(False, injected)
+        elif button.id in ("mute", "unmute"):
+            c.set_muted(button.id == "mute")
+        elif button.id in ("turn_off", "turn_on"):
+            c.set_listening(button.id == "turn_on")
+        elif button.id in ("allow", "deny"):
+            c.answer_permission(button.id == "allow", injected, request_id=button.ref)
 
     def on_hotkey(self) -> None:
         if self.controller is not None:

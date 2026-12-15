@@ -1,8 +1,13 @@
-# Smoke test: start up, pop-up clicks keep focus, mute/off close input, injected Allow is ignored.
+# Smoke test: start up, pop-up clicks keep focus, mute/off close input, injected clicks
+# can close the microphone but never open it.
 check-focus
 click mute
 check-focus
-click mute
-click toggle
-click toggle
+click unmute
+expect-muted yes
+unmute
+click turn_off
+click turn_on
+expect-listening no
+on
 wait idle 5

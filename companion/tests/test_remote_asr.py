@@ -316,7 +316,7 @@ def test_final_joins_turns_the_server_split_on_its_own(ws_server, recognizers):
     assert rec.final().text == "Öffne den Rechner Sag mir das Ergebnis"
 
 
-def test_final_returns_interim_after_timeout_when_server_stays_silent(ws_server, recognizers):
+def test_an_unfinished_interim_is_not_a_final_after_timeout(ws_server, recognizers):
     def handler(ws, log):
         record(ws, log, lambda ws, total: ws.send(json.dumps({"type": "transcript", "transcript": "Hallo Wel", "final": False})))
         time.sleep(1)  # keeps the socket open after endStream without answering
@@ -327,7 +327,8 @@ def test_final_returns_interim_after_timeout_when_server_stays_silent(ws_server,
     t0 = time.monotonic()
     fast = rec.final()
     assert 0.25 <= time.monotonic() - t0 < 0.9
-    assert (fast.text, fast.confidence) == ("Hallo Wel", 0.0)
+    # Partial speech must not become a request: empty lets the local recognizer decide.
+    assert (fast.text, fast.confidence) == ("", 0.0)
 
 
 def test_server_closing_after_final_turn_is_not_an_error(ws_server, recognizers):

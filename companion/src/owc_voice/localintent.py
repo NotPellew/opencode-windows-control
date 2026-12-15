@@ -137,9 +137,7 @@ class LocalActions:
                 if self.notes_dir is None:
                     return False
                 self.notes_dir.mkdir(parents=True, exist_ok=True)
-                note = self.notes_dir / f"Notiz {time.strftime('%H-%M-%S')}.txt"
-                note.write_text("", encoding="utf-8")
-                self._spawn(["notepad.exe", str(note)])
+                self._spawn(["notepad.exe", str(new_note(self.notes_dir))])
             elif intent.kind == "calculator":
                 self._spawn(["calc.exe"])
             elif intent.kind == "folder":
@@ -162,6 +160,19 @@ class LocalActions:
     def _spawn(cmd: list[str]) -> None:
         subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          close_fds=True)
+
+
+def new_note(notes_dir: Path) -> Path:
+    """An empty note file that did not exist before (never an earlier note)."""
+    stem = f"Notiz {time.strftime('%Y-%m-%d %H-%M-%S')}"
+    for n in range(1, 1000):
+        note = notes_dir / (f"{stem}.txt" if n == 1 else f"{stem} ({n}).txt")
+        try:
+            with open(note, "x", encoding="utf-8"):
+                return note
+        except FileExistsError:
+            continue
+    raise OSError("no free note name")
 
 
 def _edge_path() -> str | None:

@@ -12,7 +12,13 @@ relative to the scenario file. Steps:
   expect-approval TEXT     the Allow/Deny text shown contains TEXT
   expect-pending           an approval is still waiting (e.g. after an injected click on Allow)
   approve                  stands in for the person's physical click on Allow (logged as such)
-  click BUTTON             a synthetic (injected) click on a pop-up button; Allow must ignore it
+  click BUTTON             a synthetic (injected) click on a pop-up button (allow, deny, mute, unmute,
+                           turn_off, turn_on, stop); Allow, Unmute and Turn on must ignore it
+  expect-muted yes|no      the microphone's muted setting
+  expect-listening yes|no  the on/off setting
+  fixture-mark             remember where the demo fixtures' log ends (fixtures/serve.py)
+  expect-fixture APP ACTION [KEY=VALUE ...]
+                           since fixture-mark the fixtures logged this (e.g. jira view key=DEMO-115)
   esc2                     two synthetic Esc presses (needs --accept-injected-esc)
   stop                     the same stop the pop-up button triggers
   check-released [SECS]    Windows-MCP no longer holds the desktop (state is not "ai")
@@ -136,6 +142,13 @@ def _read_only_listing(shown: str) -> bool:
     return bool(command.strip())
 
 
+def _fixture_log(app) -> list[dict]:
+    import httpx
+
+    base = app.settings.extra.get("fixtures_url", "http://127.0.0.1:8770")
+    return httpx.get(f"{base}/api/log", timeout=5).json()
+
+
 def _wait(pred, timeout: float, step: float = 0.05) -> bool:
     end = time.monotonic() + timeout
     while time.monotonic() < end:
@@ -218,16 +231,13 @@ def _step(app, c, cmd: str, rest: list[str], base: Path, marks: dict) -> tuple[b
         text = json.dumps(result, ensure_ascii=False)
         app.data.joinpath("evidence").mkdir(exist_ok=True)
         app.data.joinpath("evidence", "snapshot.txt").write_text(text, encoding="utf-8")
-        from .overlay import RECT
-
-        wr = RECT()
-        user32.GetWindowRect(app.overlay.hwnd, ctypes.byref(wr))
+        left, top, right, bottom = app.overlay.window_rect()
         found = [label for label in ("OwcVoicePopup",) if label in text]
         # Any element whose listed (x,y) lies inside the pop-up would be the pop-up's.
         for x, y in re.findall(r"\((\d+),\s*(\d+)\)", text):
-            if wr.left <= int(x) < wr.right and wr.top <= int(y) < wr.bottom:
+            if left <= int(x) < right and top <= int(y) < bottom:
                 found.append(f"({x},{y})")
-        return not found, (f"pop-up {wr.left},{wr.top}-{wr.right},{wr.bottom}; elements inside: "
+        return not found, (f"pop-up {left},{top}-{right},{bottom}; elements inside: "
                            f"{found[:5] or 'none'}; {len(text)} chars saved")
     if cmd == "fake-permission":
         # Test only: a pending approval that no agent asked for, to exercise the buttons.
@@ -235,7 +245,8 @@ def _step(app, c, cmd: str, rest: list[str], base: Path, marks: dict) -> tuple[b
 
         c.on_event(Event("permission.asked", {"id": "per_fake", "sessionID": c.session_id,
                                                "action": "desktop_confirm", "resources": [" ".join(rest)]}))
-        return c.permission is not None, c.view().permission
+        hit = _wait(lambda: c.permission is not None, 5)  # shown once the desktop is handed back
+        return hit, c.view().permission
     if cmd == "expect-pending":
         return c.permission is not None, f"permission pending={c.permission is not None}"
     if cmd == "approve":
@@ -265,9 +276,12 @@ def _step(app, c, cmd: str, rest: list[str], base: Path, marks: dict) -> tuple[b
         timeout = float(rest[0]) if rest else 3
         state = {}
 
+        from .winmcp import RELEASED_STATES
+
         def released() -> bool:
+            state.clear()
             state.update(app.wm.status(timeout=2))
-            return state.get("state") != "ai"
+            return state.get("state") in RELEASED_STATES
 
         hit = _wait(released, timeout, 0.2)
         return hit, f"windows-mcp state={state.get('state')}"
@@ -310,6 +324,20 @@ def _step(app, c, cmd: str, rest: list[str], base: Path, marks: dict) -> tuple[b
         )
         subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, timeout=30)
         return out.exists(), str(out)
+    if cmd in ("expect-muted", "expect-listening"):
+        want = rest[0] == "yes"
+        got = c.muted if cmd == "expect-muted" else c.listening
+        return got == want, f"{cmd[7:]}={got}"
+    if cmd == "fixture-mark":
+        log_ = _fixture_log(app)
+        marks["_fixture_seq"] = max((e.get("seq", 0) for e in log_), default=0)
+        return True, f"fixture log at seq {marks['_fixture_seq']}"
+    if cmd == "expect-fixture":
+        fields = dict(kv.split("=", 1) for kv in rest[2:])
+        since = marks.get("_fixture_seq", 0)
+        hits = [e for e in _fixture_log(app) if e.get("seq", 0) > since and e.get("app") == rest[0]
+                and e.get("action") == rest[1] and all(str(e.get(k)) == v for k, v in fields.items())]
+        return bool(hits), f"{len(hits)} matching fixture log entries"
     if cmd == "mark":
         marks[rest[0]] = time.monotonic()
         return True, ""
