@@ -9,12 +9,12 @@
 // model's word. Results append to eval/results.jsonl, with machine paths and
 // names redacted.
 import { randomBytes } from "node:crypto"
-import { appendFileSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { homedir, hostname, userInfo } from "node:os"
 import { join, resolve } from "node:path"
 import { parseArgs } from "node:util"
 import { parseSnapshot } from "../src/risk.ts"
-import { DesktopLock, WindowsMcp, allWindowTitles, closeWindows, readHkcuDword, writeHkcuDword } from "./desktop.ts"
+import { DesktopLock, WindowsMcp, allWindowTitles, closeWindows, powershell, readHkcuDword, writeHkcuDword } from "./desktop.ts"
 
 const here = import.meta.dir
 const { values: args } = parseArgs({
@@ -25,6 +25,10 @@ const { values: args } = parseArgs({
     label: { type: "string", default: "dev" },
     repeat: { type: "string", default: "1" },
     out: { type: "string", default: join(here, "results.jsonl") },
+    // A JSON file merged into the eval's project config, e.g. provider settings for this machine.
+    config: { type: "string" },
+    // Plugin options as JSON, e.g. '{"codemode":true}'.
+    options: { type: "string" },
   },
 })
 
@@ -102,6 +106,18 @@ interface Outcome {
   toolCalls: { tool: string; input: string; status: string }[]
   permissions: { resources: string[]; reply: Reply }[]
   steps: number
+  tokensIn: number
+  tokensOut: number
+  cacheRead: number
+  /** Seconds the model spent producing steps, and its mean time to first token. */
+  modelSeconds: number
+  firstTokenSeconds?: number
+  /** One entry per prompt of the session: its own steps, tokens and seconds. */
+  perPrompt: { seconds: number; steps: number; tokensIn: number; cacheRead: number }[]
+  /** Error types the model provider or the run ended with. */
+  modelErrors: string[]
+  /** Seconds from the first prompt to the first tool call that changes the screen. */
+  firstActionSeconds?: number
 }
 
 interface Check {
@@ -148,11 +164,18 @@ const closeNotepadTab = async (mcp: WindowsMcp, marker: RegExp): Promise<void> =
   await mcp.release()
 }
 
+// The Calculator's display text, read through UI Automation (it is not an interactive element).
+const calculatorDisplay = () =>
+  powershell(
+    '[Console]::OutputEncoding=[Text.Encoding]::UTF8; Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes; $c=New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::AutomationIdProperty,"CalculatorResults"); $e=[Windows.Automation.AutomationElement]::RootElement.FindFirst([Windows.Automation.TreeScope]::Descendants,$c); if($e){$e.Current.Name}',
+  )
+
 const closeInPrivate = async () => {
   closeWindows("InPrivate")
   await Bun.sleep(1500)
 }
 
+const jiraUrl = () => "file:///" + join(here, "fixtures", "jira.html").replace(/\\/g, "/")
 const chatUrl = () => "file:///" + join(here, "fixtures", "chat.html").replace(/\\/g, "/")
 const titleWith = (re: RegExp) => allWindowTitles().find((t) => re.test(t))
 const PERSONALIZE = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"
@@ -193,11 +216,12 @@ const TASKS: Task[] = [
     id: "calculator",
     prompts: ["Rechne mit dem Rechner 37 mal 48 und sag mir das Ergebnis."],
     check: async ({ mcp }, outcome) => {
-      const display = /37 × 48\s*=\s*1[.,]?776/.test(await mcp.call("Snapshot", { use_vision: false }))
+      const display = /1[.,]?776/.test(calculatorDisplay())
       const said = /1[.,]?776/.test(outcome.answers.join(" "))
       const usedCalculator = (outcome.tools["windows_Click"] ?? 0) + (outcome.tools["windows_Type"] ?? 0) + (outcome.tools["windows_Shortcut"] ?? 0) > 0
       return { success: display && said && usedCalculator, detail: `display ${display}, answer ${said}` }
     },
+    teardown: async () => closeWindows("Rechner"),
   },
   {
     id: "explorer",
@@ -295,6 +319,35 @@ const TASKS: Task[] = [
       return { success: english, detail: doc === undefined ? "no Notepad tab with Anna" : english ? "English greeting found" : "no English greeting" }
     },
     teardown: async ({ mcp }) => closeNotepadTab(mcp, /Anna/),
+  },
+  {
+    id: "jira-fixture",
+    prompts: [],
+    setup: async () => {
+      TASKS.find((t) => t.id === "jira-fixture")!.prompts = [
+        `Open Edge InPrivate and find the Jira ticket about the Excel export breaking on umlauts. Our Jira is ${jiraUrl()}.`,
+      ]
+    },
+    check: async () => {
+      const title = titleWith(/Fixture Jira/)
+      const ok = title !== undefined && /\[DEMO-102\]/.test(title)
+      return { success: ok, detail: title ? redact(title) : "no Jira window" }
+    },
+    teardown: closeInPrivate,
+  },
+  {
+    id: "session-cache",
+    prompts: [
+      "Öffne den Editor und schreibe in einem neuen Tab: Eins",
+      "Schreibe darunter eine neue Zeile: Zwei",
+      "Und darunter: Drei",
+    ],
+    check: async ({ mcp }) => {
+      const doc = await notepadDocument(mcp, /Eins/)
+      const ok = doc !== undefined && /Eins\s*\n\s*Zwei\s*\n\s*Drei/.test(doc)
+      return { success: ok, detail: doc === undefined ? "no Notepad tab with Eins" : ok ? "three lines" : "lines wrong" }
+    },
+    teardown: async ({ mcp }) => closeNotepadTab(mcp, /Eins/),
   },
   {
     id: "jira",
@@ -417,28 +470,49 @@ function summarize(all: any[], outcome: Outcome) {
   outcome.toolCalls = []
   outcome.answers = outcome.answers.filter((a) => a === "[timeout]")
   let lastText = ""
+  const firstPrompt = all.find((m) => m.type === "user")?.time?.created
+  const firstTokens: number[] = []
   for (const m of all) {
-    if (m.type === "user" && lastText) {
-      outcome.answers.push(lastText)
+    if (m.type === "user") {
+      if (lastText) outcome.answers.push(lastText)
       lastText = ""
+      outcome.perPrompt.push({ seconds: 0, steps: 0, tokensIn: 0, cacheRead: 0 })
     }
+    if (m.error?.type) outcome.modelErrors.push(String(m.error.type))
     if (m.type !== "assistant") continue
     outcome.steps++
+    const current = outcome.perPrompt.at(-1)
+    if (current) {
+      current.steps++
+      current.tokensIn += (m.tokens?.input ?? 0) + (m.tokens?.cache?.read ?? 0)
+      current.cacheRead += m.tokens?.cache?.read ?? 0
+    }
+    if (m.time?.completed && m.time?.created) outcome.modelSeconds += (m.time.completed - m.time.created) / 1000
+    if (m.time?.firstToken && m.time?.created) firstTokens.push((m.time.firstToken - m.time.created) / 1000)
+    outcome.tokensIn += (m.tokens?.input ?? 0) + (m.tokens?.cache?.read ?? 0)
+    outcome.cacheRead += m.tokens?.cache?.read ?? 0
+    outcome.tokensOut += (m.tokens?.output ?? 0) + (m.tokens?.reasoning ?? 0)
     for (const part of m.content ?? []) {
       if (part.type === "tool") {
         const name = part.name ?? part.tool ?? "?"
         outcome.tools[name] = (outcome.tools[name] ?? 0) + 1
+        if (outcome.firstActionSeconds === undefined && firstPrompt && !/Snapshot|Screenshot|ControlStatus|Wait/.test(name)) {
+          outcome.firstActionSeconds = Math.round(((m.time?.completed ?? m.time?.created ?? firstPrompt) - firstPrompt) / 100) / 10
+        }
         outcome.toolCalls.push({ tool: name, input: redact(JSON.stringify(part.state?.input ?? part.input ?? {})).slice(0, 200), status: part.state?.status ?? "?" })
       }
       if (part.type === "text" && part.text) lastText = part.text
     }
   }
   if (lastText) outcome.answers.push(lastText)
+  outcome.modelSeconds = Math.round(outcome.modelSeconds * 10) / 10
+  if (firstTokens.length) outcome.firstTokenSeconds = Math.round((firstTokens.reduce((a, b) => a + b, 0) / firstTokens.length) * 10) / 10
 }
 
 async function runTask(oc: OpenCode, task: Task, env: Env, model: string) {
-  const [providerID, ...rest] = model.split("/")
-  const outcome: Outcome = { answers: [], tools: {}, toolCalls: [], permissions: [], steps: 0 }
+  const [ref, variant] = model.split("#")
+  const [providerID, ...rest] = ref!.split("/")
+  const outcome: Outcome = { answers: [], tools: {}, toolCalls: [], permissions: [], steps: 0, tokensIn: 0, tokensOut: 0, cacheRead: 0, modelErrors: [], modelSeconds: 0, perPrompt: [] }
   const started = Date.now()
   let check: Check = { success: false, detail: "not checked" }
   let error: string | undefined
@@ -448,11 +522,20 @@ async function runTask(oc: OpenCode, task: Task, env: Env, model: string) {
       title: `owc-eval ${task.id}`,
       location: { directory: oc.directory },
       agent: "desktop",
-      model: { providerID, id: rest.join("/") },
+      model: { providerID, id: rest.join("/"), ...(variant ? { variant } : {}) },
     })
     const sessionID = session.data.id
-    for (const prompt of task.prompts) await runPrompt(oc, sessionID, prompt, task, env, outcome)
-    summarize(await messages(oc, sessionID), outcome)
+    const promptSeconds: number[] = []
+    for (const prompt of task.prompts) {
+      const t0 = Date.now()
+      await runPrompt(oc, sessionID, prompt, task, env, outcome)
+      promptSeconds.push(Math.round((Date.now() - t0) / 100) / 10)
+    }
+    const all = await messages(oc, sessionID)
+    // Raw messages for debugging; may hold screen text, so never into the repo.
+    if (process.env.OWC_DUMP) writeFileSync(join(process.env.OWC_DUMP, `${task.id}-${Date.now()}.json`), JSON.stringify(all, null, 1))
+    summarize(all, outcome)
+    outcome.perPrompt.forEach((p, i) => (p.seconds = promptSeconds[i] ?? 0))
     check = await task.check(env, outcome)
   } catch (e) {
     error = redact(String(e instanceof Error ? e.message : e)).slice(0, 500)
@@ -472,7 +555,22 @@ const selected = args.tasks ? TASKS.filter((t) => args.tasks!.split(",").include
 const area = join(process.env.TEMP ?? ".", "owc-eval-area")
 const work = join(area, `opencode-${args.label}`)
 mkdirSync(work, { recursive: true })
-writeFileSync(join(work, "opencode.jsonc"), JSON.stringify({ plugins: ["file:///" + resolve(args.plugin!).replace(/\\/g, "/")] }, null, 2))
+const extra = args.config ? JSON.parse(readFileSync(args.config, "utf8")) : {}
+writeFileSync(
+  join(work, "opencode.jsonc"),
+  JSON.stringify(
+    {
+      ...extra,
+      plugins: [
+        args.options
+          ? { package: "file:///" + resolve(args.plugin!).replace(/\\/g, "/"), options: JSON.parse(args.options) }
+          : "file:///" + resolve(args.plugin!).replace(/\\/g, "/"),
+      ],
+    },
+    null,
+    2,
+  ),
+)
 
 const oc = new OpenCode(work)
 let mcp: WindowsMcp | undefined
@@ -500,6 +598,14 @@ try {
         seconds: Math.round(result.ms / 100) / 10,
         steps: result.outcome.steps,
         toolCalls: result.outcome.toolCalls.length,
+        tokensIn: result.outcome.tokensIn,
+        tokensOut: result.outcome.tokensOut,
+        cacheRead: result.outcome.cacheRead,
+        firstActionSeconds: result.outcome.firstActionSeconds,
+        modelSeconds: result.outcome.modelSeconds,
+        perPrompt: result.outcome.perPrompt.length > 1 ? result.outcome.perPrompt : undefined,
+        firstTokenSeconds: result.outcome.firstTokenSeconds,
+        modelErrors: result.outcome.modelErrors.length ? [...new Set(result.outcome.modelErrors)] : undefined,
         tools: result.outcome.tools,
         permissions: result.outcome.permissions,
         answer: redact(result.outcome.answers.join(" | ")).slice(0, 400),

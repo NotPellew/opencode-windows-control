@@ -171,6 +171,7 @@ describe("assess", () => {
     ["waiting runs", "WaitFor", { condition: "window", window_name: "Editor" }, screen, false],
     ["releasing control runs", "ControlStatus", { release: true }, screen, false],
     ["a tool these rules do not know asks", "Teleport", {}, screen, true],
+    ["the plugin's Open runs; it refuses anything off its list itself", "Open", { target: "shell:Downloads" }, screen, false],
   ]
   for (const [name, tool, input, on, expected] of cases) {
     test(name, () => expect(assess(tool, input, on).risky).toBe(expected))

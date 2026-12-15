@@ -330,8 +330,8 @@ function enters(input: Record<string, unknown>): boolean {
 }
 
 // Tools that never change anything hard to take back: they wait, read, scroll, show a
-// notification or fetch a web page.
-const HARMLESS_TOOLS = new Set(["wait", "waitfor", "displayinventory", "controlstatus", "scroll", "scrape", "notification"])
+// notification, fetch a web page, or open a window from the plugin's allow-list (open.ts).
+const HARMLESS_TOOLS = new Set(["wait", "waitfor", "displayinventory", "controlstatus", "scroll", "scrape", "notification", "open"])
 
 /**
  * `tool` is the Windows-MCP tool name without the server prefix (`Click`, `Type`, ...).
