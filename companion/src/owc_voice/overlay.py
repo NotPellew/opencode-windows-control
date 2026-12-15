@@ -243,6 +243,7 @@ class View:
     heard_provisional: bool = False
     detail: str = ""  # current step or final answer
     permission: str = ""  # non-empty while Allow/Deny is shown
+    hint: str = ""  # how to stop, while the agent acts
     buttons: tuple[Button, ...] = field(default_factory=tuple)
 
 
@@ -412,6 +413,8 @@ class Overlay:
             rows.append((view.permission, "body", FG, self._measure(hdc, view.permission, "body", width - self._px(16), 8) + self._px(12), "permission"))
         if view.detail:
             rows.append((view.detail, "small", DIM, self._measure(hdc, view.detail, "small", width, 3), "text"))
+        if view.hint:
+            rows.append((view.hint, "small", DIM, self._measure(hdc, view.hint, "small", width, 2), "text"))
         return rows
 
     def _layout_and_place(self) -> None:

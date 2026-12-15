@@ -206,6 +206,8 @@ class Controller:
                 mic=mic, mic_color=mic_color, agent=agent, agent_color=color, heard=self.heard,
                 heard_provisional=self.heard_provisional, detail=detail,
                 permission=self._permission_text(self.permission) if self.permission else "",
+                # While the agent acts, Windows-MCP swallows physical clicks: say how to stop.
+                hint=T("stop_hint") if self.phase in (Phase.STARTING, Phase.WORKING) else "",
                 buttons=tuple(buttons),
             )
 

@@ -778,3 +778,11 @@ def test_speech_too_short_for_an_utterance_does_not_hold_approvals_back(rig, wai
     assert rig.ctl.permission is None
     rig.ctl.on_speaking(False)  # ... and ends without an utterance
     wait_until(lambda: rig.ctl.permission is not None, what="the approval")
+
+
+def test_the_pop_up_says_how_to_stop_only_while_the_agent_acts(rig, wait_until):
+    assert rig.ctl.view().hint == ""
+    start_request(rig, wait_until)
+    assert rig.ctl.view().hint != ""
+    rig.ctl.stop("button")
+    assert rig.ctl.view().hint == ""

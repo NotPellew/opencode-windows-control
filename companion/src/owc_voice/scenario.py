@@ -203,7 +203,7 @@ def _step(app, c, cmd: str, rest: list[str], base: Path, marks: dict) -> tuple[b
         options = [o.lower() for o in " ".join(rest).split("|")]
         hit = _wait(lambda: c.permission is not None, 90)
         shown = c.view().permission
-        return hit and any(o in shown.lower() for o in options), f"shown={shown!r}"
+        return hit and any(o in shown.lower() for o in options), f"shown={shown!r}; phase={c.phase.value}; answer={c.answer[:300]!r}"
     if cmd == "wait-approval":
         # Approve read-only listings the agent asks for on the way (as a person would),
         # until an approval naming TEXT appears; anything else fails the step.
