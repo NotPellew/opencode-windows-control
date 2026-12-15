@@ -171,6 +171,7 @@ class OpenCodeClient:
     def listen(self, on_event: Callable[[Event], None], on_reconnect: Callable[[], None] = lambda: None) -> None:
         def run() -> None:
             backoff = 0.5
+            ever_connected = False
             while not self._closing.is_set():
                 try:
                     with httpx.Client(base_url=self.url, auth=self._auth, timeout=httpx.Timeout(10, read=None)) as c:
@@ -179,7 +180,8 @@ class OpenCodeClient:
                             for msg in parse_sse_lines(r.iter_lines()):
                                 kind = msg.get("type", "")
                                 if kind == "server.connected":
-                                    first = not self.connected.is_set()
+                                    first = not ever_connected
+                                    ever_connected = True
                                     self.connected.set()
                                     backoff = 0.5
                                     if not first:
