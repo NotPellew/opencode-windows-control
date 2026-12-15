@@ -58,6 +58,12 @@ window "Dateien"
 const screen = parseSnapshot(SNAPSHOT_09)
 const old = parseSnapshot(SNAPSHOT_08)
 const notepadFocused = { ...screen, focused: "Unbenannt – Notepad" }
+// A web chat in Edge, from a live run where Enter sent a message unasked.
+const webChat = parseSnapshot(`window "Max Müller | Chat - [InPrivate] – Microsoft​ Edge"
+│   ├── [#46] (1101,626) bearbeiten "Nachricht an Max Müller"  [action: type]  [focused]
+│   └── [#47] (1300,626) schaltfläche "Senden"  [action: click]`)
+const webForm = parseSnapshot(`window "Suche - Microsoft Edge"
+│   └── [#3] (700,100) bearbeiten "Nachricht an Max Müller"  [action: type]`)
 const calculator = parseSnapshot(`window "Rechner"
 ├── (1400,700) button "Löschen"  [action: click]
 └── (1300,700) button "Eingabe löschen"  [action: click]`)
@@ -147,6 +153,8 @@ describe("assess", () => {
     ["a newline in a mail app asks", "Type", { loc: [300, 200], text: "hallo\n" }, screen, true],
     ["Enter in a search box runs", "Type", { loc: [800, 472], text: "kalender", press_enter: "true" }, screen, false],
     ["Enter into the focused chat window asks", "Type", { text: "hallo", press_enter: true }, chatFocused, true],
+    ["Enter in a web chat's message box asks", "Type", { label: 46, text: "Hallo Max", press_enter: true }, webChat, true],
+    ["Enter in a message field asks in any window", "Type", { label: 3, text: "Hallo Max", press_enter: true }, webForm, true],
     ["risky words with Enter ask anywhere", "Type", { loc: [5, 5], text: "delete all", press_enter: true }, screen, true],
     ["typing into several fields runs", "MultiEdit", { locs: [[300, 200, "max"]] }, screen, false],
     // Shortcuts.

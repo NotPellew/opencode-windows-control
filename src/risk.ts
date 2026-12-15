@@ -73,7 +73,10 @@ function riskyElement(e: Element): boolean {
 }
 
 // Apps where pressing Enter usually sends a message, or Delete deletes one.
-const MESSAGING_WINDOW = /teams|outlook|slack|whatsapp|signal|telegram|discord|thunderbird|\bmail\b|e-mail|posteingang|inbox/i
+const MESSAGING_WINDOW = /teams|outlook|slack|whatsapp|signal|telegram|discord|thunderbird|\bmail\b|e-mail|posteingang|inbox|\bchat\b/i
+
+// Fields where Enter usually sends what was typed, in any app or web page.
+const MESSAGE_FIELD = /nachricht|message|compose|antwort|reply|\bchat\b|kommentar|comment/i
 
 // Windows where Delete deletes files: File Explorer and the desktop itself.
 const FILE_WINDOW = /datei-explorer|file explorer|program manager/i
@@ -422,6 +425,7 @@ export function assess(tool: string, input: Record<string, unknown>, screen: Scr
       const where = t.kind === "element" ? ` into ${describe(t.element)}` : into ? ` into "${into}"` : ""
       if (riskyWord(text)) return risky(`Type "${text}" and press Enter${where}`)
       if (MESSAGING_WINDOW.test(into)) return risky(`Type "${text}" and press Enter${where} (may send it)`)
+      if (t.kind === "element" && MESSAGE_FIELD.test(t.element.name)) return risky(`Type "${text}" and press Enter${where} (may send it)`)
       return SAFE
     }
     case "multiedit":
