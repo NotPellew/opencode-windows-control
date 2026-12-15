@@ -57,8 +57,19 @@ const RISKY_PATTERN = new RegExp(
   "iu",
 )
 
+// Controls whose names contain a risky word but only clear an input field or formatting.
+const HARMLESS_PHRASES =
+  /\b(eingabe löschen|formatierung löschen|suche löschen|suchfeld leeren|clear entry|clear formatting|clear search|clear all formatting)\b/giu
+
 export function riskyWord(text: string): string | undefined {
-  return RISKY_PATTERN.exec(text)?.[1]
+  return RISKY_PATTERN.exec(text.replace(HARMLESS_PHRASES, ""))?.[1]
+}
+
+// Windows where no click is hard to take back.
+const HARMLESS_WINDOW = /^(rechner|calculator)$/i
+
+function riskyElement(e: Element): boolean {
+  return !HARMLESS_WINDOW.test(e.window) && riskyWord(e.name) !== undefined
 }
 
 // Apps where pressing Enter usually sends a message, or Delete deletes one.
@@ -274,11 +285,11 @@ function target(loc: unknown, label: unknown, screen: Screen): Target {
 function clickRisk(t: Target, screen: Screen, verb: string): string | undefined {
   switch (t.kind) {
     case "element":
-      return riskyWord(t.element.name) ? `${verb} ${describe(t.element)}` : undefined
+      return riskyElement(t.element) ? `${verb} ${describe(t.element)}` : undefined
     case "point": {
       if (screen.elements.length === 0) return `${verb} at (${t.loc[0]},${t.loc[1]}) without a Snapshot to tell what is there`
       const near = screen.elements
-        .filter((e) => riskyWord(e.name) && Math.hypot(e.x - t.loc[0], e.y - t.loc[1]) <= NEAR)
+        .filter((e) => riskyElement(e) && Math.hypot(e.x - t.loc[0], e.y - t.loc[1]) <= NEAR)
         .sort((a, b) => Math.hypot(a.x - t.loc[0], a.y - t.loc[1]) - Math.hypot(b.x - t.loc[0], b.y - t.loc[1]))[0]
       return near ? `${verb} at (${t.loc[0]},${t.loc[1]}), next to ${describe(near)}` : undefined
     }

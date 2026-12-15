@@ -49,13 +49,16 @@ window "Posteingang - max@example.com - Outlook"
 ├── (300,200) edit "An"  [action: type] focused
 └── (40,500) button "Postfach"  [action: click]
 
-window "Rechner"
+window "Dateien"
 ├── (1500,700) button "Gleich"  [action: click]
 └── (1400,700) button "Löschen"  [action: click]`
 
 const screen = parseSnapshot(SNAPSHOT_09)
 const old = parseSnapshot(SNAPSHOT_08)
 const notepadFocused = { ...screen, focused: "Unbenannt – Notepad" }
+const calculator = parseSnapshot(`window "Rechner"
+├── (1400,700) button "Löschen"  [action: click]
+└── (1300,700) button "Eingabe löschen"  [action: click]`)
 const chatFocused = { ...screen, focused: "Posteingang – Outlook" }
 
 describe("parseSnapshot", () => {
@@ -96,7 +99,7 @@ describe("parseSnapshot", () => {
       name: "Senden",
       selected: false,
     })
-    expect(old.elements[4]?.window).toBe("Rechner")
+    expect(old.elements[4]?.window).toBe("Dateien")
   })
 })
 
@@ -114,6 +117,9 @@ describe("assess", () => {
     ["a label the Snapshot does not show asks", "Click", { label: 99 }, screen, true],
     ["a bare index is not trusted across windows", "Click", { label: 0 }, old, true],
     ["older flat list: German delete button asks", "Click", { loc: [1400, 700] }, old, true],
+    ["Calculator's Löschen button runs", "Click", { loc: [1400, 700] }, calculator, false],
+    ["Calculator's Eingabe löschen runs", "Click", { loc: [1300, 700] }, calculator, false],
+    ["Notepad's Formatierung löschen runs", "Click", { label: 8 }, screen, false],
     // Clicks where no element is listed.
     ["an empty spot far from risky elements runs", "Click", { loc: [5, 5] }, screen, false],
     ["an unlisted spot next to a send button asks", "Click", { loc: [850, 64] }, screen, true],

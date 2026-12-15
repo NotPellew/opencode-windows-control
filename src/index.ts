@@ -161,9 +161,10 @@ export default {
         a.steps = options.steps ?? 60
         a.permissions = [
           ...a.permissions,
-          // The desktop agent works through the screen, not the code base.
-          { action: "edit", resource: "*", effect: "ask" },
-          { action: "shell", resource: "*", effect: "ask" },
+          // The desktop agent works through the screen only. Denied tools are left
+          // out of its tool list, which also keeps every request short.
+          { action: "*", resource: "*", effect: "deny" },
+          { action: `${server}_*`, resource: "*", effect: "allow" },
           { action: RISKY_ACTION, resource: "*", effect: "ask" },
         ]
       })
