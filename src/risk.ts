@@ -403,6 +403,14 @@ const GENERIC_TITLE_PART =
   /^(chats?|microsoft ?teams|teams|slack|discord|whatsapp|signal|telegram|microsoft ?edge|google chrome|mozilla firefox|\[?inprivate\]?|.+ und \d+ weitere seiten?|.+ and \d+ more pages?)$/i
 const MESSAGE_PREVIEW = 80
 
+// Search and address boxes: Enter there searches or navigates; it sends nothing.
+const SEARCH_FIELD = /(?<![\p{L}])(such|suche|suchen|durchsuchen|search|filter|find|finden|adress|address|url)/iu
+
+/** A search, filter or address box, unless its name addresses someone ("Nachricht an …"). */
+export function isSearchField(e: Element): boolean {
+  return SEARCH_FIELD.test(e.name) && !ADDRESSED_FIELD.test(e.name)
+}
+
 function isMessageField(e: Element): boolean {
   return TEXT_FIELD.test(e.type) && MESSAGE_FIELD.test(e.name)
 }
@@ -539,6 +547,7 @@ export function assess(tool: string, input: Record<string, unknown>, screen: Scr
       if (inChat === undefined) return SAFE
       if (keys !== "enter") return risky(`Press ${keys} in "${focused}" (${inChat})`)
       const field = messageFieldIn(screen, focused)
+      if (field !== undefined && isSearchField(field)) return SAFE
       return risky(outgoing(screen, focused, field, field?.value, `Press enter in "${focused}"`))
     }
     case "click": {
@@ -574,7 +583,10 @@ export function assess(tool: string, input: Record<string, unknown>, screen: Scr
       const where = t.kind === "element" ? ` into ${describe(t.element)}` : into ? ` into "${into}"` : ""
       const how = `Type "${text}" and press Enter${where}`
       const field = t.kind === "element" ? t.element : t.kind === "none" ? messageFieldIn(screen, into) : undefined
-      if (MESSAGING_WINDOW.test(into) || (field !== undefined && MESSAGE_FIELD.test(field.name))) {
+      const sends = field === undefined
+        ? MESSAGING_WINDOW.test(into)
+        : !isSearchField(field) && (MESSAGING_WINDOW.test(into) || MESSAGE_FIELD.test(field.name))
+      if (sends) {
         // Type adds to what the field holds unless told to clear it first.
         const typed = text.replace(/[\r\n]+$/, "")
         const before = asBool(input.clear) ? "" : field?.value

@@ -17,7 +17,7 @@
 // After the person approves a call, the state is read again: a Stop or a new
 // request in the meantime refuses the call (see `stillCurrent`).
 
-import { normalizeShortcut, targetElement, typesEnter, type Screen, type Verdict } from "./risk.ts"
+import { isSearchField, normalizeShortcut, targetElement, typesEnter, type Screen, type Verdict } from "./risk.ts"
 
 export type CompanionMode = "provisional" | "final" | "stopped"
 
@@ -46,9 +46,6 @@ const NAVIGATION_KEYS = new Set([
   "ctrl+tab", "ctrl+shift+tab", "pageup", "pagedown", "home", "end",
 ])
 
-// An address bar or search box: typing there without Enter changes nothing.
-const ADDRESS_OR_SEARCH = /adress|address|such|search|url/i
-
 /**
  * Whether a desktop call may run while the request is provisional. Only calls that
  * look, move, open or navigate; nothing that types into documents, presses Enter,
@@ -74,7 +71,8 @@ export function allowedWhileProvisional(tool: string, input: Record<string, unkn
     case "type": {
       if (typesEnter(input) || input.clear === true) return false
       const into = targetElement(input, screen)
-      return into !== undefined && ADDRESS_OR_SEARCH.test(into.name)
+      // An address bar or search box: typing there without Enter changes nothing.
+      return into !== undefined && isSearchField(into)
     }
     default:
       return false
