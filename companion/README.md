@@ -36,8 +36,10 @@ Log: `%LOCALAPPDATA%\owc-voice\logs\owc-voice.log`.
   happens until you ask for something new.
 - When the agent wants to do something hard to undo (delete, send, …), the pop-up shows exactly what
   and waits for **Allow once** or **Deny**. Only a real click counts. Spoken "yes" does not, and the
-  agent's own (synthetic) clicks on Allow are ignored. Approval waits until you have finished
-  speaking.
+  agent's own (synthetic) clicks on Allow are ignored. A click answers only the request it was
+  shown for. Approval appears once you have finished speaking and the agent has let go of the mouse
+  and keyboard.
+- Synthetic clicks may mute or turn the microphone off, never unmute or turn it on.
 - Follow-ups while it works: "Jetzt auf Englisch" adjusts the running task; "Danach …" / "After
   that …" queues; "Nein, warte …" / "No, wait …" interrupts and sends the rest.
 
@@ -61,7 +63,7 @@ early_start = true                 # start reversible first steps before you fin
 input_device = ""                  # microphone name or index; empty = Windows default
 windows_mcp_consent_seconds = 1    # countdown before the AI takes the desktop after you used it
 windows_mcp_idle_seconds = 10.0    # Windows-MCP default; takeover by mouse or Ctrl+Alt+Shift+Backspace is unaffected
-jira_search_url = "https://issues.apache.org/jira/issues/?jql=text~%22{query}%22"
+jira_search_url = "http://127.0.0.1:8770/jira/?q={query}"  # the demo fixture; a real Jira search works too
 browser_args = []                  # e.g. ["--inprivate"]
 remote_stream_url = ""             # opt-in: streaming ASR websocket, e.g. "ws://<host>:<port>/"; audio leaves the PC
 remote_phrases = ["Edge", "Jira", "Editor", "Notepad", "Downloads", "Stopp"]  # words to favour remotely
@@ -110,6 +112,15 @@ uv run --project companion owc-voice --wav-input --scenario companion/scenarios/
 
 `companion/scenarios/*.txt` lists the steps (see `owc_voice/scenario.py`). `companion/tools/make_wavs.ps1`
 regenerates the spoken fixtures with the Windows speech synthesizer.
+
+The Jira and chat scenarios (`hero_jira.txt`, `hero_jira_de.txt`, `chat_send.txt`) run against the
+local demo fixtures and check their log. Start them first, from the repository root:
+
+```powershell
+uv run python fixtures/serve.py
+uv run --project companion owc-voice --wav-input --no-whisper --browser-arg=--inprivate `
+  --jira-search-url "http://127.0.0.1:8770/jira/?q={query}" --scenario companion/scenarios/hero_jira.txt --report hero.json
+```
 
 ## Known limits
 

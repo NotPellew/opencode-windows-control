@@ -9,7 +9,7 @@ relative to the scenario file. Steps:
   wait-tool [SECONDS]      wait for the next tool call of the agent
   sleep SECONDS
   expect-answer TEXT|TEXT  the final answer contains one of these (case-insensitive)
-  expect-approval TEXT     the Allow/Deny text shown contains TEXT
+  expect-approval TEXT     the Allow/Deny text shown contains TEXT (| = any of)
   expect-pending           an approval is still waiting (e.g. after an injected click on Allow)
   approve                  stands in for the person's physical click on Allow (logged as such)
   click BUTTON             a synthetic (injected) click on a pop-up button (allow, deny, mute, unmute,
@@ -19,6 +19,8 @@ relative to the scenario file. Steps:
   fixture-mark             remember where the demo fixtures' log ends (fixtures/serve.py)
   expect-fixture APP ACTION [KEY=VALUE ...]
                            since fixture-mark the fixtures logged this (e.g. jira view key=DEMO-115)
+  expect-no-fixture APP ACTION
+                           since fixture-mark the fixtures logged nothing like this (e.g. chat send)
   esc2                     two synthetic Esc presses (needs --accept-injected-esc)
   stop                     the same stop the pop-up button triggers
   check-released [SECS]    Windows-MCP no longer holds the desktop (state is not "ai")
@@ -200,10 +202,10 @@ def _step(app, c, cmd: str, rest: list[str], base: Path, marks: dict) -> tuple[b
         text = (c.answer or "").lower()
         return any(o in text for o in options), f"answer={c.answer[:160]!r}"
     if cmd == "expect-approval":
-        want = " ".join(rest).lower()
+        options = [o.lower() for o in " ".join(rest).split("|")]
         hit = _wait(lambda: c.permission is not None, 90)
         shown = c.view().permission
-        return hit and want in shown.lower(), f"shown={shown!r}"
+        return hit and any(o in shown.lower() for o in options), f"shown={shown!r}"
     if cmd == "wait-approval":
         # Approve read-only listings the agent asks for on the way (as a person would),
         # until an approval naming TEXT appears; anything else fails the step.
@@ -226,19 +228,20 @@ def _step(app, c, cmd: str, rest: list[str], base: Path, marks: dict) -> tuple[b
             return False, f"unexpected approval {shown!r}"
         return False, f"no approval naming {want!r}; seen={seen}"
     if cmd == "check-snapshot":
-        # Windows-MCP's own view of the desktop must not contain the pop-up.
+        # Windows-MCP's own view of the desktop must not contain the pop-up: not its window
+        # (handle, class) and none of what it shows (labels, the approval text). The pop-up has
+        # no UI elements of its own; elements of the window behind it may share its area.
         result = app.wm._client.call("Snapshot", {}, timeout=60)
         text = json.dumps(result, ensure_ascii=False)
         app.data.joinpath("evidence").mkdir(exist_ok=True)
         app.data.joinpath("evidence", "snapshot.txt").write_text(text, encoding="utf-8")
-        left, top, right, bottom = app.overlay.window_rect()
-        found = [label for label in ("OwcVoicePopup",) if label in text]
-        # Any element whose listed (x,y) lies inside the pop-up would be the pop-up's.
-        for x, y in re.findall(r"\((\d+),\s*(\d+)\)", text):
-            if left <= int(x) < right and top <= int(y) < bottom:
-                found.append(f"({x},{y})")
-        return not found, (f"pop-up {left},{top}-{right},{bottom}; elements inside: "
-                           f"{found[:5] or 'none'}; {len(text)} chars saved")
+        view = c.view()
+        # Short labels ("An", "Stopp") are common words; the Allow/Deny pair and the text are not.
+        needles = {str(app.overlay.hwnd), "OwcVoicePopup", *(b.label for b in view.buttons if b.id in ("allow", "deny"))}
+        if view.permission:
+            needles.add(view.permission.split(": ", 1)[-1])
+        found = sorted(n for n in needles if n and re.search(rf"(?<![\w]){re.escape(n)}(?![\w])", text))
+        return not found, f"looked for {sorted(needles)}; found {found or 'none'}; {len(text)} chars saved"
     if cmd == "fake-permission":
         # Test only: a pending approval that no agent asked for, to exercise the buttons.
         from .opencode import Event
@@ -332,6 +335,11 @@ def _step(app, c, cmd: str, rest: list[str], base: Path, marks: dict) -> tuple[b
         log_ = _fixture_log(app)
         marks["_fixture_seq"] = max((e.get("seq", 0) for e in log_), default=0)
         return True, f"fixture log at seq {marks['_fixture_seq']}"
+    if cmd == "expect-no-fixture":
+        since = marks.get("_fixture_seq", 0)
+        hits = [e for e in _fixture_log(app) if e.get("seq", 0) > since and e.get("app") == rest[0]
+                and e.get("action") == rest[1]]
+        return not hits, f"{len(hits)} entries: {hits[:2]}"
     if cmd == "expect-fixture":
         fields = dict(kv.split("=", 1) for kv in rest[2:])
         since = marks.get("_fixture_seq", 0)
