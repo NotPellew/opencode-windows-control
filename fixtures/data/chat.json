@@ -1,0 +1,70 @@
+{
+  "contacts": [
+    { "id": "me", "name": "Yannic (Du)", "role": "Notizen an dich selbst" },
+    { "id": "anna-becker", "name": "Anna Becker", "role": "IT-Support" },
+    { "id": "anna-berger", "name": "Anna Berger", "role": "Buchhaltung" },
+    { "id": "max-mueller", "name": "Max Müller", "role": "Vertrieb" },
+    { "id": "markus-mueller", "name": "Markus Müller", "role": "Personalabteilung" },
+    { "id": "lena-schulz", "name": "Lena Schulz", "role": "Produktmanagement" },
+    { "id": "jonas-weber", "name": "Jonas Weber", "role": "Haustechnik" },
+    { "id": "sofia-lindqvist", "name": "Sofia Lindqvist", "role": "Entwicklung" },
+    { "id": "clara-neumann", "name": "Clara Neumann", "role": "Office-Management" },
+    { "id": "tim-krause", "name": "Tim Krause", "role": "Werkstudent" },
+    { "id": "felix-brandt", "name": "Felix Brandt", "role": "Systemadministration" },
+    { "id": "team-plattform", "name": "Team Plattform", "role": "Gruppenchat" }
+  ],
+  "conversations": {
+    "me": [
+      { "from": "me", "time": "08:03", "text": "Einkaufsliste: Milch, Brot" },
+      { "from": "me", "time": "08:05", "text": "Donnerstag Zahnarzt um 14:30 nicht vergessen" }
+    ],
+    "anna-becker": [
+      { "from": "anna-becker", "time": "09:12", "text": "Hi, dein VPN-Problem ist bei mir angekommen. Läuft es seit dem Neustart wieder?" },
+      { "from": "me", "time": "09:14", "text": "Leider nein, nach ungefähr zehn Minuten bricht es wieder ab." },
+      { "from": "anna-becker", "time": "09:16", "text": "Okay, ich schaue mir die Logs an und melde mich bis zum Mittag." },
+      { "from": "me", "time": "09:17", "text": "Danke dir!" }
+    ],
+    "anna-berger": [
+      { "from": "anna-berger", "time": "10:41", "text": "Guten Morgen, kannst du mir die Reisekostenbelege bis Freitag schicken?" },
+      { "from": "me", "time": "10:48", "text": "Mache ich, ich scanne sie heute Nachmittag ein." },
+      { "from": "anna-berger", "time": "10:49", "text": "Super, dann buche ich sie noch in dieser Woche." }
+    ],
+    "max-mueller": [
+      { "from": "max-mueller", "time": "11:05", "text": "Hast du die Folien für den Kundentermin am Dienstag schon gesehen?" },
+      { "from": "me", "time": "11:10", "text": "Ja, Folie 7 muss noch angepasst werden." },
+      { "from": "max-mueller", "time": "11:12", "text": "Passt, ich kümmere mich darum." }
+    ],
+    "markus-mueller": [
+      { "from": "markus-mueller", "time": "13:20", "text": "Hallo, bitte trag deinen Urlaub für Januar im Portal ein." },
+      { "from": "me", "time": "13:26", "text": "Erledigt, ich habe den 5. bis 16. Januar eingetragen." }
+    ],
+    "lena-schulz": [
+      { "from": "lena-schulz", "time": "14:02", "text": "Kurze Frage: Wann ist die neue Version der Planungsansicht fertig?" },
+      { "from": "me", "time": "14:07", "text": "Voraussichtlich Mitte nächster Woche, wenn der Test sauber läuft." },
+      { "from": "lena-schulz", "time": "14:08", "text": "Perfekt, dann sage ich dem Kunden Bescheid." },
+      { "from": "lena-schulz", "time": "14:09", "text": "Can you send me the release notes draft as well?" }
+    ],
+    "jonas-weber": [
+      { "from": "jonas-weber", "time": "07:55", "text": "Der Drucker im dritten Stock ist wieder kaputt, er druckt nur leere Seiten." },
+      { "from": "me", "time": "08:01", "text": "Danke für den Hinweis, ich leite das an den Support weiter." },
+      { "from": "jonas-weber", "time": "08:02", "text": "Ich habe schon Ersatztoner bestellt, falls es daran liegt." }
+    ],
+    "sofia-lindqvist": [
+      { "from": "sofia-lindqvist", "time": "15:30", "text": "The login fix is merged. Could you test it on staging?" },
+      { "from": "me", "time": "15:44", "text": "Sure, I will try it after the standup tomorrow." },
+      { "from": "sofia-lindqvist", "time": "15:45", "text": "Thanks! Ping me if the timeout still shows up." }
+    ],
+    "clara-neumann": [
+      { "from": "clara-neumann", "time": "12:15", "text": "Der Besprechungsraum Rhein ist morgen von 10 bis 12 Uhr für dich reserviert." },
+      { "from": "me", "time": "12:18", "text": "Danke, funktioniert der Beamer dort inzwischen wieder?" },
+      { "from": "clara-neumann", "time": "12:20", "text": "Noch nicht ganz, bring besser ein HDMI-Kabel mit." }
+    ],
+    "team-plattform": [
+      { "from": "sofia-lindqvist", "time": "09:30", "text": "Guten Morgen zusammen, das Deployment für heute ist um 16 Uhr geplant." },
+      { "from": "felix-brandt", "time": "09:34", "text": "Ich prüfe vorher noch den Speicherplatz auf dem Backup-Server." },
+      { "from": "me", "time": "09:41", "text": "Alles klar, ich bin dabei." },
+      { "from": "anna-becker", "time": "09:52", "text": "Wegen der VPN-Wartung heute Abend: bitte vorher alles speichern." },
+      { "from": "tim-krause", "time": "10:03", "text": "Ich bringe Kuchen mit, falls es später wird." }
+    ]
+  }
+}
