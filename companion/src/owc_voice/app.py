@@ -51,6 +51,8 @@ def _args(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument("--scenario", type=Path, help="run a test scenario file (implies nothing else)")
     p.add_argument("--report", type=Path, help="write metrics and the scenario result here (JSON)")
     p.add_argument("--accept-injected-esc", action="store_true", help="test only: let synthetic Esc presses stop")
+    p.add_argument("--web-app", action="append", default=[], metavar="NAME=URL",
+                   help='a web page "open NAME" opens at once, e.g. chat=http://127.0.0.1:8770/chat/')
     p.add_argument("--browser-arg", action="append", default=[], help="extra Microsoft Edge argument, e.g. --inprivate")
     p.add_argument("--jira-search-url", help="Jira search URL with {query}, e.g. https://issues.apache.org/jira/issues/?jql=text~%%22{query}%%22")
     p.add_argument("--plugin-path", help="desktop plugin entry file (default: the plugin in this repository)")
@@ -221,7 +223,9 @@ class App:
         jira = self.args.jira_search_url or s.extra.get("jira_search_url", "")
         local = LocalActions(browser_args=self.args.browser_arg or s.extra.get("browser_args", []),
                              jira_search_url=jira, notes_dir=self.data / "notes",
-                             browser_home=s.extra.get("browser_home", ""))
+                             browser_home=s.extra.get("browser_home", ""),
+                             web_apps={**s.extra.get("web_apps", {}),
+                                       **dict(a.split("=", 1) for a in self.args.web_app)})
         c = Controller(
             oc, StateFile(), release, self._set_mic, self._new_generation, streaming, recognize,
             agent=s.agent, model=model, fast_final_confidence=s.fast_final_confidence, early_start=s.early_start,

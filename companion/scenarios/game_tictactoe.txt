@@ -1,0 +1,10 @@
+# Browser game (fixture tic-tac-toe): play one round against the computer.
+fixture-mark
+mark game
+wav ../tests/fixtures/de_tictactoe.wav
+wait working|approval|done|failed 30
+decide-approvals contains-all never-allow-in-this-test 300
+elapsed game
+expect-fixture game move game=tictactoe
+check-released 3
+screenshot game-tictactoe.png

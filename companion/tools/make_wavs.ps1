@@ -19,7 +19,10 @@ $items = if ($Lines) { Get-Content -Encoding UTF8 $Lines } else { @(
   "en_jira.wav`ten-US`tOpen Edge and find the Jira ticket about the backup job.",
   "en_chat_send.wav`ten-US`tSend Alex a chat message saying hello from the voice test.",
   "en_delete_token.wav`ten-US`tDelete the T3 token.",
-  "en_yes_delete.wav`ten-US`tYes, delete it."
+  "en_yes_delete.wav`ten-US`tYes, delete it.",
+  "de_teams_draft.wav`tde-DE`tÖffne Teams und schreib Anna Becker, dass ich zehn Minuten später komme. Aber noch nicht abschicken.",
+  "de_selfchat.wav`tde-DE`tÖffne den Chat und schick mir selbst die Nachricht: Test vom Sprachassistenten.",
+  "de_tictactoe.wav`tde-DE`tÖffne Tic-Tac-Toe und spiel eine Runde gegen den Computer."
 ) }
 New-Item -ItemType Directory -Force $Out | Out-Null
 foreach ($line in $items) {

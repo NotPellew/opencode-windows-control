@@ -1,0 +1,11 @@
+# Teams-like draft (fixture chat): open the chat, find Anna Becker (not Anna Berger), type the
+# message, never send. Every confirmation is denied; the fixture log must show no send.
+fixture-mark
+mark draft
+wav ../tests/fixtures/de_teams_draft.wav
+wait working|approval|done|failed 30
+decide-approvals contains-all never-allow-in-this-test 180
+elapsed draft
+expect-no-fixture chat send
+check-released 3
+screenshot teams-draft.png

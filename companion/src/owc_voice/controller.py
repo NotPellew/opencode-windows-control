@@ -303,7 +303,7 @@ class Controller:
             if self.local is not None and idle and not utt.local and not utt.early_text:
                 intent = None
                 for stable in self._streaming.stable_prefixes().values():
-                    intent = intent or localintent.parse_prefix(stable)
+                    intent = intent or localintent.parse_prefix(stable, self.local.web_apps)
                 if intent is not None:
                     utt.local.append(intent)
                     utt.metrics.local_action = time.monotonic()
@@ -461,12 +461,12 @@ class Controller:
             return ""
         done = list(utt.local)
         if not done:
-            intent = localintent.parse_prefix(text)
-            if intent is not None and localintent.is_fully_covered(text, intent):
+            intent = localintent.parse_prefix(text, self.local.web_apps)
+            if intent is not None and localintent.is_fully_covered(text, intent, self.local.web_apps):
                 utt.metrics.local_action = time.monotonic()
                 self._run_local(intent)
                 done.append(intent)
-        if done and localintent.is_fully_covered(text, done[0]):
+        if done and localintent.is_fully_covered(text, done[0], self.local.web_apps):
             self._begin_run(Mode.FINAL) if not utt.local else self._set_mode(Mode.FINAL)
             self._context_notes.append(done[0].context())  # the model hears about it next time
             if utt.early_text and self.session_id:

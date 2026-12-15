@@ -85,6 +85,7 @@ class FakeLocal:
 
     def __init__(self, jira_search_url: str = "") -> None:
         self.jira_search_url = jira_search_url
+        self.web_apps: dict[str, str] = {}
         self.intents: list[Intent] = []
 
     def run(self, intent: Intent) -> bool:

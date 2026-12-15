@@ -11,5 +11,7 @@ if errorlevel 1 (
 ) else (
   echo The demo fixtures already run on http://127.0.0.1:8770/
 )
-call "%~dp0start.cmd" --jira-search-url "http://127.0.0.1:8770/jira/?q={query}" %*
+call "%~dp0start.cmd" --jira-search-url "http://127.0.0.1:8770/jira/?q={query}" ^
+  --web-app "chat=http://127.0.0.1:8770/chat/" --web-app "teams=http://127.0.0.1:8770/chat/" ^
+  --web-app "2048=http://127.0.0.1:8770/game/2048/" --web-app "tic-tac-toe=http://127.0.0.1:8770/game/tictactoe/" %*
 exit /b %ERRORLEVEL%

@@ -68,10 +68,16 @@ def test_early_start(stable, early):
         ("open the downloads folder and delete it", "folder", "Downloads"),  # only the reversible clause
         ("delete the T3 token dummy file", None, None),
         ("schreibe einen Gruß", None, None),
+        ("Öffne Teams und schreib Anna", "url", "http://chat.test/"),
+        ("open the chat app", "url", "http://chat.test/"),
+        ("Open Tic-Tac-Toe", "url", "http://game.test/ttt"),
+        ("open the chat and delete the history", "url", "http://chat.test/"),  # only the reversible clause
+        ("send the chat", None, None),
     ],
 )
 def test_local_prefix(text, kind, target):
-    intent = li.parse_prefix(text)
+    web_apps = {"chat": "http://chat.test/", "Teams": "http://chat.test/", "tic-tac-toe": "http://game.test/ttt"}
+    intent = li.parse_prefix(text, web_apps)
     assert (intent.kind, intent.target) == (kind, target) if kind else intent is None
 
 

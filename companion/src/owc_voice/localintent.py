@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import time
 import urllib.parse
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -68,8 +69,11 @@ def _norm(text: str) -> str:
     return " ".join(words(text))
 
 
-def parse_prefix(text: str) -> Intent | None:
-    """A local intent at the start of `text` (stable words only), or None."""
+def parse_prefix(text: str, web_apps: Mapping[str, str] | None = None) -> Intent | None:
+    """A local intent at the start of `text` (stable words only), or None.
+
+    `web_apps` maps spoken names to web pages ("chat" -> its URL): "open the chat" opens it.
+    """
     t = _norm(text)
     if any(w.startswith(c) for w in t.split() for c in _CONSEQUENTIAL):
         # "öffne den Editor und lösche ..." still opens the editor first, but only from
@@ -88,6 +92,11 @@ def parse_prefix(text: str) -> Intent | None:
         m = re.match(rf"{_OPEN}\s+(?:{pat})\b", t)
         if m:
             return Intent("folder", name, len(m.group(0).split()))
+    for name, url in (web_apps or {}).items():
+        spoken = r"\s+".join(re.escape(w) for w in words(name))
+        m = re.match(rf"{_OPEN}\s+(?:(?:den|die|das|the|my|mein\w*)\s+)?{spoken}(?:\s+app)?\b", t)
+        if m:
+            return Intent("url", url, len(m.group(0).split()))
     return None
 
 
@@ -102,9 +111,9 @@ def parse_jira(text: str) -> Intent | None:
     return Intent("jira_search", topic) if topic else None
 
 
-def is_fully_covered(text: str, intent: Intent) -> bool:
+def is_fully_covered(text: str, intent: Intent, web_apps: Mapping[str, str] | None = None) -> bool:
     """True when the request is nothing but the local intent ("Öffne Edge.")."""
-    full = parse_prefix(text)  # the final text may cover more words ("... downloads folder")
+    full = parse_prefix(text, web_apps)  # the final text may cover more words ("... downloads folder")
     if full is None or (full.kind, full.target) != (intent.kind, intent.target):
         return False
     ws = words(text)
@@ -114,7 +123,9 @@ def is_fully_covered(text: str, intent: Intent) -> bool:
 
 class LocalActions:
     def __init__(self, browser_args: list[str] | None = None, jira_search_url: str = "",
-                 notes_dir: Path | None = None, browser_home: str = "") -> None:
+                 notes_dir: Path | None = None, browser_home: str = "",
+                 web_apps: Mapping[str, str] | None = None) -> None:
+        self.web_apps = dict(web_apps or {})
         self.browser_args = browser_args or []
         self.jira_search_url = jira_search_url
         self.notes_dir = notes_dir

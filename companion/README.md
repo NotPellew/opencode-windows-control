@@ -25,7 +25,9 @@ Log: `%LOCALAPPDATA%\owc-voice\logs\owc-voice.log`.
 
 Double-click `companion\demo.cmd`. It starts the local demo fixtures (Jira, chat, games on
 `http://127.0.0.1:8770/`) unless they already run, then the companion with its Jira search pointed at
-them. Extra options go to the companion, e.g. `demo.cmd --browser-arg=--inprivate`.
+them, and "open the chat / Teams / 2048 / Tic-Tac-Toe" opening those fixture pages at once. Extra
+options go to the companion, e.g. `demo.cmd --browser-arg=--inprivate`. Your own web apps go in
+`config.toml` as `web_apps = { chat = "https://…" }`.
 
 `companion\reset.cmd` stops the companion, clears its run state and scratch notes, and resets the
 fixtures to their seed state. Run it between demo runs.
@@ -38,6 +40,8 @@ Say, with listening on:
 | "Open Edge and find the Jira ticket about the backup job." | The same in English; DEMO-115. |
 | "Öffne den Editor und schreibe einen kurzen Gruß." then "Jetzt auf Englisch." | A new, empty Notepad note gets a greeting, then the English version. |
 | "Navigate to my Downloads folder." then "Delete the T3 token dummy file." | Explorer opens at once; the delete waits for your **Allow once** in the pop-up, which names the file. Put a `T3-token-dummy.txt` in Downloads first. |
+| "Öffne Teams und schreib Anna Becker, dass ich zehn Minuten später komme. Aber noch nicht abschicken." | The chat opens while you speak; the agent finds Anna Becker (not Anna Berger) and types the draft without sending it. |
+| "Öffne Tic-Tac-Toe und spiel eine Runde gegen den Computer." | The game opens while you speak; the agent plays one round (the computer plays well: expect a draw). |
 | "Öffne den Rechner und rechne nacheinander eins plus eins, zwei plus zwei … bis zwanzig plus zwanzig." then "Stopp" (or Esc twice, or Stop) | A long task, stopped at once; mouse and keyboard are yours again. |
 
 These sentences were tested with synthesized speech, not yet with a live microphone.
