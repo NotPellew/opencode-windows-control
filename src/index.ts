@@ -17,8 +17,18 @@ interface Options {
   environment?: Record<string, string>
   /** Let every agent use the desktop tools, not only the desktop agent. */
   allAgents?: boolean
+  /**
+   * Streamable HTTP endpoint of a Windows-MCP running on another machine, e.g.
+   * `http://100.x.y.z:8765/mcp`. When set, OpenCode can run anywhere and drives
+   * that machine's desktop; `command` and the platform check are ignored.
+   */
+  url?: string
+  /** HTTP headers for `url`, e.g. `{ "Authorization": "Bearer {env:WINDOWS_MCP_KEY}" }`. */
+  headers?: Record<string, string>
   /** Register on a non-Windows host too (for testing with a stand-in server). */
   anyPlatform?: boolean
+  /** Most model steps per request before the agent must stop and summarize. */
+  steps?: number
 }
 
 // The permission action that risky desktop calls are checked against.
@@ -47,7 +57,7 @@ export default {
   id: "windows-control",
   async setup(ctx: any) {
     const options = (ctx.options ?? {}) as Options
-    if (process.platform !== "win32" && options.anyPlatform !== true) return
+    if (process.platform !== "win32" && options.anyPlatform !== true && options.url === undefined) return
 
     const server = options.server ?? "windows"
     const agentID = options.agent ?? "desktop"
@@ -56,6 +66,12 @@ export default {
     await ctx.mcp.transform((editor: any) => {
       // A server the person configured themselves wins.
       if (editor.get(server)) return
+      // Direct tools (codemode false): local models call native tools far more
+      // reliably than they write Code Mode programs.
+      if (options.url !== undefined) {
+        editor.set(server, { type: "remote", url: options.url, headers: options.headers ?? {}, oauth: false, codemode: false })
+        return
+      }
       editor.set(server, {
         type: "local",
         command: options.command ?? defaultCommand(),
@@ -63,8 +79,6 @@ export default {
           ANONYMIZED_TELEMETRY: "false",
           ...options.environment,
         },
-        // Direct tools: local models call native tools far more reliably than
-        // they write Code Mode programs.
         codemode: false,
         timeout: { startup: 60_000 },
       })
@@ -82,6 +96,8 @@ export default {
         a.mode = "primary"
         a.color = "#2f81f7"
         a.system = DESKTOP_PROMPT.replaceAll("{server}", server)
+        // A screen that never shows the expected result must not loop forever.
+        a.steps = options.steps ?? 60
         a.permissions = [
           ...a.permissions,
           // The desktop agent works through the screen, not the code base.

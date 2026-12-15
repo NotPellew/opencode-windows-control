@@ -46,7 +46,11 @@ gives control back when you move the mouse or press `Ctrl+Alt+Shift+Backspace`.
       "agent": "desktop",           // agent id
       "allAgents": false,           // let every agent use the desktop tools
       "command": ["windows-mcp", "serve"],
-      "environment": { "WINDOWS_MCP_CONTROL_POLICY": "balanced" }
+      "environment": { "WINDOWS_MCP_CONTROL_POLICY": "balanced" },
+      "steps": 60,                  // most model steps per request
+      // Drive another machine's Windows-MCP instead of starting one locally:
+      // "url": "http://100.x.y.z:8765/mcp",
+      // "headers": { "Authorization": "Bearer {env:WINDOWS_MCP_KEY}" }
     }
   }]
 }
