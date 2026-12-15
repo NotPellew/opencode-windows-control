@@ -42,10 +42,19 @@ What makes a result checkable:
   Search ignores case and accents (`hangt` finds "hängt") and needs every word to match.
 - **Chat:** the window title is `<contact> | Chat`. Enter in the compose box also sends.
 - **2048:** the board starts the same after every reset (seeded). Score and moves are shown as
-  "Punkte: N · Züge: N". Tiles are named "Reihe 1, Spalte 2: 4" or "…: leer".
+  "Punkte: N · Züge: N". Tiles are named "Reihe 1, Spalte 2: 4" or "…: leer", and the board is also
+  spelled out as text, one line per row: "Reihe 1: leer, 4, leer, 2".
 - **Tic-tac-toe:** you are X, the computer O and answers at once (wins, else blocks, else centre, corners,
   sides). The result line reads "Du bist am Zug (X).", "Du hast gewonnen!", "Der Computer hat gewonnen."
-  or "Unentschieden.".
+  or "Unentschieden.". Taken cells stay clickable (Snapshot hides disabled controls); a click on one
+  shows an error and is logged as `rejected`.
+
+### Notes for Windows-MCP
+
+- `Snapshot` lists elements of the **focused** window only. An Edge window opened from a script may not
+  get focus: switch to it first (`App` with `mode: "switch"` and the page title).
+- The first `Snapshot` after a fresh Edge start can miss the page content while Edge builds its
+  accessibility tree; a second one a second later has it.
 
 ## The log
 

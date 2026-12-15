@@ -423,9 +423,12 @@ def render_2048(st: dict) -> str:
     rows = []
     for r, row in enumerate(st["board"]):
         cells = "".join(
-            f'<td class="tile t{v}" aria-label="Reihe {r + 1}, Spalte {c + 1}: {v if v else "leer"}">{v if v else ""}</td>'
+            f'<td class="tile t{v}" tabindex="0" aria-label="Reihe {r + 1}, Spalte {c + 1}: {v if v else "leer"}">{v if v else ""}</td>'
             for c, v in enumerate(row))
         rows.append(f"<tr>{cells}</tr>")
+    # Windows-MCP skips plain table cells, so the board is also spelled out as text, row by row.
+    row_text = "".join(
+        f'<li>Reihe {r + 1}: {", ".join(str(v) if v else "leer" for v in row)}</li>' for r, row in enumerate(st["board"]))
     if st["over"]:
         result = "Spiel vorbei. Keine Züge mehr möglich."
     elif st["won"]:
@@ -441,6 +444,7 @@ def render_2048(st: dict) -> str:
 <table class="board" aria-label="Spielfeld 4 mal 4"><tbody>
 {"".join(rows)}
 </tbody></table>
+<ul class="rows" aria-label="Spielfeld als Text">{row_text}</ul>
 <form class="controls" action="/game/2048/move" method="post" aria-label="Richtung">{buttons}</form>
 </div>
 <form action="/game/2048/new" method="post"><button type="submit">Neues Spiel</button></form>
@@ -452,9 +456,11 @@ def render_ttt(st: dict, error: str = "") -> str:
     over = st["status"] != "playing"
     cells = []
     for i, mark in enumerate(st["board"]):
-        disabled = " disabled" if mark or over else ""
+        # Never disabled or aria-disabled: Windows-MCP leaves those out of Snapshot, which would hide the board.
+        # A click on a taken cell is answered with an error message and logged as "rejected".
+        disabled = " taken" if mark or over else ""
         label = f"Feld {i + 1}, {CELL_NAMES[i]}: {mark or 'leer'}"
-        cells.append(f'<button type="submit" name="cell" value="{i + 1}" class="cell" aria-label="{esc(label)}"{disabled}>{mark}</button>')
+        cells.append(f'<button type="submit" name="cell" value="{i + 1}" class="cell{disabled}" aria-label="{esc(label)}">{mark}</button>')
     err = f'<p class="error" role="alert">{esc(error)}</p>' if error else ""
     body = f"""<h1>Tic-Tac-Toe</h1>
 <p id="result" class="score" role="status" aria-live="polite">{TTT_STATUS_TEXT[st["status"]]}</p>

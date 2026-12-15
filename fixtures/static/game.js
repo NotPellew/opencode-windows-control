@@ -44,7 +44,7 @@
     }
     if (/^[1-9]$/.test(event.key)) {
       var cell = document.querySelector('.ttt button[name="cell"][value="' + event.key + '"]');
-      if (cell && !cell.disabled) {
+      if (cell) {
         event.preventDefault();
         cell.click();
       }

@@ -324,7 +324,10 @@ class FixtureServerTest(unittest.TestCase):
         moved = self.post("/game/2048/move", {"dir": "left"}).json()
         entry = self.log()[-1]
         self.assertEqual((entry["action"], entry["dir"], entry["board"]), ("move", "left", moved["board"]))
-        self.assertIn(f"Punkte: {moved['score']}", self.get("/game/2048/").text)
+        page = self.get("/game/2048/").text
+        self.assertIn(f"Punkte: {moved['score']}", page)
+        for r, row in enumerate(moved["board"]):  # the board as text, which Snapshot lists
+            self.assertIn(f"<li>Reihe {r + 1}: {', '.join(str(v) if v else 'leer' for v in row)}</li>", page)
         self.assertEqual(self.post("/game/2048/move", {"dir": "diagonal"}).status, 400)
 
     def test_2048_rules(self) -> None:
@@ -363,7 +366,9 @@ class FixtureServerTest(unittest.TestCase):
         entry = self.log()[-1]
         self.assertEqual((entry["cell"], entry["computer_cell"], entry["status"]), (1, 5, "playing"))
         page = audit(self.get("/game/tictactoe/").text)
-        self.assertIn("Feld 1, oben links: X", [b["attrs"].get("aria-label") for b in page.buttons])
+        taken = next(b["attrs"] for b in page.buttons if b["attrs"].get("aria-label") == "Feld 1, oben links: X")
+        # Snapshot drops disabled and aria-disabled controls, so taken cells stay plainly enabled.
+        self.assertEqual(("aria-disabled" in taken, "disabled" in taken), (False, False))
 
     def test_tictactoe_rejects_taken_cells(self) -> None:
         self.post("/game/tictactoe/move", {"cell": "1"})
