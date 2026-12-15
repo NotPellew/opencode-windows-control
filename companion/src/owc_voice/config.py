@@ -46,8 +46,8 @@ class Settings:
     # e.g. a provider base URL: [opencode_config.providers.opencode-go.settings] baseURL = "..."
     opencode_config: dict = field(default_factory=dict)
     # Windows-MCP (the companion's own instance)
-    windows_mcp_consent_seconds: int = 0  # Windows-MCP's takeover countdown; the spoken request is the consent
-    windows_mcp_idle_seconds: float = 2.0  # how long the person must be idle before the AI may act again
+    windows_mcp_consent_seconds: int = 1  # Windows-MCP countdown before the AI takes the desktop after you used it
+    windows_mcp_idle_seconds: float = 10.0  # Windows-MCP default: idle wait before the AI may resume on its own
     windows_mcp_policy: str = "relaxed"
     # Diagnostics
     log_transcripts: bool = True

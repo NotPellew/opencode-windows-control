@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import re
 import shlex
 import time
 from ctypes import wintypes
@@ -116,6 +117,24 @@ def run_scenario(app, path: Path) -> dict:
     return result
 
 
+_LISTING = {"ls", "dir", "find", "head", "echo", "get-childitem", "gci", "select-object", "where-object",
+            "format-table", "out-string", "sort-object", "test-path", "get-item"}
+
+
+def _read_only_listing(shown: str) -> bool:
+    """A shell/PowerShell command that only lists folder contents (no file contents, no writes)."""
+    _, _, command = shown.partition(": ")
+    command = command.split(": ", 1)[1] if command.lower().startswith(("run powershell", "shell")) else command
+    command = re.sub(r"2>\s*(/dev/null|\$null)", "", command)
+    if re.search(r">|-delete|-exec|Remove-|Move-|Rename-|Set-|New-|Copy-|Clear-|Out-File", command, re.I):
+        return False
+    for segment in re.split(r"[;|&\n]+", command):
+        words = segment.strip().split()
+        if words and words[0].strip("'\"").lower() not in _LISTING:
+            return False
+    return bool(command.strip())
+
+
 def _wait(pred, timeout: float, step: float = 0.05) -> bool:
     end = time.monotonic() + timeout
     while time.monotonic() < end:
@@ -141,8 +160,11 @@ def _step(app, c, cmd: str, rest: list[str], base: Path, marks: dict) -> tuple[b
         import sounddevice as sd
 
         audio = read_wav(base / rest[0])
+        marks["_run"] = c.run
         sd.play(audio * 0.6, 16000, blocking=True)
-        return True, f"{len(audio) / 16000:.1f}s played"
+        time.sleep(1.5)  # let the endpoint fall
+        mic = app.mic
+        return True, f"{len(audio) / 16000:.1f}s played; mic open={mic.is_open if mic else None}; level max lag {app.listener.max_lag_s * 1000:.0f} ms"
     if cmd == "wait":
         want = {Phase(p) for p in rest[0].split("|")}
         timeout = float(rest[1]) if len(rest) > 1 else 120
@@ -168,6 +190,34 @@ def _step(app, c, cmd: str, rest: list[str], base: Path, marks: dict) -> tuple[b
         hit = _wait(lambda: c.permission is not None, 90)
         shown = c.view().permission
         return hit and want in shown.lower(), f"shown={shown!r}"
+    if cmd == "wait-approval":
+        # Approve read-only listings the agent asks for on the way (as a person would),
+        # until an approval naming TEXT appears; anything else fails the step.
+        want = rest[0].lower()
+        timeout = float(rest[1]) if len(rest) > 1 else 120
+        end = time.monotonic() + timeout
+        seen = []
+        while time.monotonic() < end:
+            if not _wait(lambda: c.permission is not None, end - time.monotonic()):
+                break
+            shown = c.view().permission
+            seen.append(shown)
+            if want in shown.lower():
+                return True, f"shown={shown!r} after {len(seen) - 1} read-only approvals"
+            if _read_only_listing(shown):
+                c.answer_permission(True, injected=False)
+                log.info("scenario approved a read-only listing: %s", shown)
+                _wait(lambda: c.permission is None, 5)
+                continue
+            return False, f"unexpected approval {shown!r}"
+        return False, f"no approval naming {want!r}; seen={seen}"
+    if cmd == "fake-permission":
+        # Test only: a pending approval that no agent asked for, to exercise the buttons.
+        from .opencode import Event
+
+        c.on_event(Event("permission.asked", {"id": "per_fake", "sessionID": c.session_id,
+                                               "action": "desktop_confirm", "resources": [" ".join(rest)]}))
+        return c.permission is not None, c.view().permission
     if cmd == "expect-pending":
         return c.permission is not None, f"permission pending={c.permission is not None}"
     if cmd == "approve":
@@ -176,6 +226,7 @@ def _step(app, c, cmd: str, rest: list[str], base: Path, marks: dict) -> tuple[b
         c.answer_permission(True, injected=False)
         return True, "approved (stands in for the person's physical click)"
     if cmd == "click":
+        _wait(lambda: app.overlay.button_screen_rect(rest[0]) is not None, 2)
         rect = app.overlay.button_screen_rect(rest[0])
         if rect is None:
             return False, f"no button {rest[0]!r} on the pop-up"
@@ -212,11 +263,18 @@ def _step(app, c, cmd: str, rest: list[str], base: Path, marks: dict) -> tuple[b
         return fg != app.overlay.hwnd, f"foreground={fg}"
     if cmd in ("mute", "unmute"):
         c.set_muted(cmd == "mute")
-        return True, ""
+        mic = app.mic
+        if mic is None:
+            return True, "wav-input"
+        ok = _wait(lambda: mic.is_open == (cmd == "unmute"), 3)
+        return ok, f"mic open={mic.is_open}"
     if cmd in ("off", "on"):
         c.set_listening(cmd == "on")
         mic = app.mic
-        return True, f"mic open={mic.is_open if mic else 'wav-input'}"
+        if mic is None:
+            return True, "wav-input"
+        ok = _wait(lambda: mic.is_open == (cmd == "on"), 3)
+        return ok, f"mic open={mic.is_open} (opened {mic.opened_count} times)"
     if cmd == "instruction":
         c.oc.add_instruction(c.session_id, "scenario", " ".join(rest))
         return True, ""

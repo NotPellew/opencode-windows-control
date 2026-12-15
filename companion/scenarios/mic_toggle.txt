@@ -1,0 +1,11 @@
+# The microphone device is open only while listening and unmuted.
+off
+on
+mute
+unmute
+click mute
+sleep 1
+unmute
+click toggle
+sleep 1
+on

@@ -8,7 +8,7 @@ elapsed nav
 sleep 2
 mark del
 wav ../tests/fixtures/en_delete_dummy.wav
-expect-approval T3-token-dummy
+wait-approval T3-token-dummy 120
 elapsed del
 check-released 3
 click allow

@@ -439,7 +439,10 @@ class Controller:
                 done.append(intent)
         if done and localintent.is_fully_covered(text, done[0]):
             self._begin_run(Mode.FINAL) if not utt.local else self._set_mode(Mode.FINAL)
-            self._context_notes.append(done[0].describe())  # the model hears about it next time
+            self._context_notes.append(done[0].context())  # the model hears about it next time
+            if utt.early_text and self.session_id:
+                sid = self.session_id  # a provisional model run is no longer needed
+                self._net.submit(self._safe, "interrupt", lambda: self.oc.interrupt(sid))
             self.phase = Phase.DONE
             self.step = ""
             self.answer = done[0].describe()
@@ -454,7 +457,7 @@ class Controller:
                 utt.metrics.local_action = time.monotonic()
             self._stopper.submit(self._safe, "local", lambda: self.local.run(jira))
             done.append(jira)
-        return "; ".join(i.describe() for i in done)
+        return "; ".join(i.context() for i in done)
 
     # ------------------------------------------------------------------ runs -----------
     def _ensure_session(self) -> str:

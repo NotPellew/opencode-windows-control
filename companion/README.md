@@ -59,11 +59,17 @@ use_whisper = true
 fast_final_confidence = 0.90       # streaming result is used as final at or above this confidence
 early_start = true                 # start reversible first steps before you finish speaking
 input_device = ""                  # microphone name or index; empty = Windows default
-windows_mcp_consent_seconds = 0    # Windows-MCP's takeover countdown (your request is the consent)
-windows_mcp_idle_seconds = 2.0     # after you touch mouse/keyboard, the AI waits this long
+windows_mcp_consent_seconds = 1    # countdown before the AI takes the desktop after you used it
+windows_mcp_idle_seconds = 10.0    # Windows-MCP default; takeover by mouse or Ctrl+Alt+Shift+Backspace is unaffected
 jira_search_url = "https://issues.apache.org/jira/issues/?jql=text~%22{query}%22"
 browser_args = []                  # e.g. ["--inprivate"]
+remote_stream_url = ""             # opt-in: streaming ASR websocket, e.g. "ws://<host>:<port>/"; audio leaves the PC
+remote_phrases = ["Edge", "Jira", "Editor", "Notepad", "Downloads", "Stopp"]  # words to favour remotely
 remote_stt_url = ""                # opt-in: OpenAI-compatible transcription; audio leaves the PC
+
+# Only for this workspace's OpenCode server (never the global config), e.g. a provider relay:
+# [opencode_config.providers.opencode-go.settings]
+# baseURL = "http://127.0.0.1:4098/v1"
 ```
 
 Command-line options override the file; see `owc-voice --help`.
@@ -77,6 +83,9 @@ Command-line options override the file; see `owc-voice --help`.
   itself (`ControlStatus(release=true)`) on Stop and before every approval, without asking the
   model. If Windows-MCP does not answer, it is restarted, and its input hooks go with it. Both
   servers end when the companion ends, even after a crash (Windows job object).
+- With `remote_stream_url` set, a remote streaming recognizer gives the text (a home server measured
+  1.6 % WER and ~50 ms to the final text on the test phrases, against 7.9 % for local Vosk); Vosk keeps
+  running beside it for the stop words and takes over if the server is unreachable.
 - Speech: microphone → Silero VAD (end of utterance) → Vosk streaming recognizers for German and
   English (live partials and stop words; the more confident language wins) → final text. When Vosk
   is unsure, faster-whisper decides.

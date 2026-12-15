@@ -5,11 +5,12 @@ description = "Hands-free voice companion for the opencode-windows-control deskt
 license = "MIT"
 requires-python = "==3.12.*"
 dependencies = [
-    "faster-whisper==1.2.1",
-    "sounddevice==0.5.3",
-    "numpy==2.3.5",
-    "httpx==0.28.1",
-    "vosk==0.3.45",
+    "faster-whisper==1.2.1",  # local final transcripts; also ships the Silero VAD model
+    "sounddevice==0.5.3",  # microphone capture
+    "numpy==2.3.5",  # audio buffers
+    "httpx==0.28.1",  # OpenCode REST + SSE and the Windows-MCP HTTP client
+    "vosk==0.3.45",  # streaming recognition: live partials and stop words
+    "websockets==17.4",  # opt-in remote streaming recognizer
 ]
 
 [project.scripts]

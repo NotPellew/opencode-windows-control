@@ -104,6 +104,7 @@ _OPENERS = frozenset({
     "öffne", "öffnen", "starte", "geh", "gehe", "navigiere", "zeig", "zeige", "such", "suche", "wechsel",
     "wechsle", "mach", "open", "start", "launch", "go", "navigate", "show", "switch", "search", "find", "bring",
 })
+_CONNECTORS = frozenset({"und", "and", "dann", "then", "danach"})
 _LEAD_FILLER = frozenset({"bitte", "please", "jetzt", "now", "ok", "okay", "hey", "und", "and"})
 # Words that make a request consequential: never started from partial speech.
 _CONSEQUENTIAL = (
@@ -121,9 +122,15 @@ def early_start_text(stable: str) -> str | None:
         ws = ws[1:]
     if len(ws) < 2 or ws[0] not in _OPENERS:
         return None
+    # Wait until the first clause is complete ("öffne Outlook und …"): a shorter prefix may
+    # still turn into something the companion does itself ("navigate to my downloads").
+    cut = next((i for i, w in enumerate(ws) if w in _CONNECTORS and i >= 2), None)
+    if cut is None:
+        return None
+    ws = ws[:cut]
     if any(w.startswith(c) for w in ws for c in _CONSEQUENTIAL):
         return None
-    return stable.strip()
+    return " ".join(ws)
 
 
 def provisional_prompt(text: str) -> str:

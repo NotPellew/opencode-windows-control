@@ -27,6 +27,10 @@ class Intent:
     target: str = ""  # folder name, URL or search text
     words_used: int = 0  # how many leading words of the request it covers
 
+    def context(self) -> str:
+        """What the model is told: the action, and that its result is on screen to work in."""
+        return self.describe() + " (it is on screen now; work in it)"
+
     def describe(self) -> str:
         return {
             "browser": "opened Microsoft Edge (new window)",

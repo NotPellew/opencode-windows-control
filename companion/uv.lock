@@ -360,6 +360,7 @@ dependencies = [
     { name = "numpy" },
     { name = "sounddevice" },
     { name = "vosk" },
+    { name = "websockets" },
 ]
 
 [package.dev-dependencies]
@@ -374,6 +375,7 @@ requires-dist = [
     { name = "numpy", specifier = "==2.3.5" },
     { name = "sounddevice", specifier = "==0.5.3" },
     { name = "vosk", specifier = "==0.3.45" },
+    { name = "websockets", specifier = "==17.4" },
 ]
 
 [package.metadata.requires-dev]

@@ -1,0 +1,14 @@
+# Real microphone: synthetic speech through the speakers (moderate volume) into the mic.
+mark m1
+speak ../tests/fixtures/en_downloads.wav
+wait done|failed 20
+elapsed m1
+off
+speak ../tests/fixtures/de_gruss.wav
+check-no-tools 5
+wait done 1
+on
+mute
+speak ../tests/fixtures/de_gruss.wav
+check-no-tools 5
+unmute

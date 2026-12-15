@@ -115,6 +115,16 @@ class RAWINPUTKB(ctypes.Structure):
     _fields_ = [("header", RAWINPUTHEADER), ("keyboard", RAWKEYBOARD)]
 
 
+class MSLLHOOKSTRUCT(ctypes.Structure):
+    _fields_ = [("pt", wintypes.POINT), ("mouseData", wintypes.DWORD), ("flags", wintypes.DWORD),
+                ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+
+HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+LLMHF_INJECTED, LLMHF_LOWER_IL_INJECTED = 0x1, 0x2
+WH_MOUSE_LL = 14
+
+
 class INPUT_MESSAGE_SOURCE(ctypes.Structure):
     _fields_ = [("deviceType", wintypes.DWORD), ("originId", wintypes.DWORD)]
 
@@ -164,6 +174,9 @@ _proto(user32.GetCurrentInputMessageSource, wintypes.BOOL, ctypes.POINTER(INPUT_
 _proto(user32.LoadCursorW, wintypes.HANDLE, wintypes.HINSTANCE, wintypes.LPVOID)
 _proto(user32.SetCursor, wintypes.HANDLE, wintypes.HANDLE)
 _proto(user32.GetForegroundWindow, H)
+_proto(user32.SetWindowsHookExW, wintypes.HHOOK, ctypes.c_int, HOOKPROC, wintypes.HINSTANCE, wintypes.DWORD)
+_proto(user32.CallNextHookEx, LRESULT, wintypes.HHOOK, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+_proto(user32.UnhookWindowsHookEx, wintypes.BOOL, wintypes.HHOOK)
 _proto(user32.SetProcessDpiAwarenessContext, wintypes.BOOL, wintypes.HANDLE)
 _proto(user32.GetWindowRect, wintypes.BOOL, H, ctypes.POINTER(RECT))
 _proto(user32.KillTimer, wintypes.BOOL, H, ctypes.c_size_t)
@@ -275,6 +288,11 @@ class Overlay:
         self._fonts: dict[str, int] = {}
         self._dpi = 96
         self.injected_allow_ignored = 0
+        # Left-button events seen by the low-level mouse hook: (time, injected). Windows-MCP's
+        # clicks, like every SendInput click, carry LLMHF_INJECTED; a person's do not.
+        self._mouse_hook = None
+        self._hook_proc = HOOKPROC(self._low_level_mouse)
+        self._last_left_up: tuple[float, bool] | None = None
 
     # --- thread-safe API ----------------------------------------------------------------
     def update(self, view: View) -> None:
@@ -338,6 +356,9 @@ class Overlay:
         if not user32.RegisterRawInputDevices(ctypes.byref(rid), 1, ctypes.sizeof(RAWINPUTDEVICE)):
             log.warning("raw keyboard input unavailable: Esc-twice will not work")
         user32.SetTimer(hwnd, 1, 2000, None)  # keep on top of later topmost windows
+        self._mouse_hook = user32.SetWindowsHookExW(WH_MOUSE_LL, self._hook_proc, hinst, 0)
+        if not self._mouse_hook:
+            log.warning("mouse hook unavailable: Allow will refuse every click (fails safe)")
         self._layout_and_place()
         user32.ShowWindow(hwnd, SW_SHOWNOACTIVATE)
         self._ready.set()
@@ -502,8 +523,7 @@ class Overlay:
             if msg == WM_LBUTTONUP:
                 b = self._button_at(lparam)
                 if b is not None:
-                    src = INPUT_MESSAGE_SOURCE()
-                    injected = bool(user32.GetCurrentInputMessageSource(ctypes.byref(src)) and src.originId == IMO_INJECTED)
+                    injected = self._click_was_injected()
                     if b.id == "allow" and injected:
                         self.injected_allow_ignored += 1
                         log.warning("ignored an injected click on Allow (only a person may approve)")
@@ -529,6 +549,9 @@ class Overlay:
             if msg in (WM_DISPLAYCHANGE, WM_SETTINGCHANGE):
                 self._layout_and_place()
             if msg == WM_CLOSE:
+                if self._mouse_hook:
+                    user32.UnhookWindowsHookEx(self._mouse_hook)
+                    self._mouse_hook = None
                 user32.UnregisterHotKey(hwnd, 1)
                 user32.KillTimer(hwnd, 1)
                 user32.DestroyWindow(hwnd)
@@ -539,6 +562,22 @@ class Overlay:
         except Exception:
             log.exception("pop-up window procedure failed on message %#x", msg)
         return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+    def _low_level_mouse(self, code, wparam, lparam):
+        if code >= 0 and wparam == WM_LBUTTONUP:
+            data = ctypes.cast(lparam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
+            self._last_left_up = (time.monotonic(), bool(data.flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED)))
+        return user32.CallNextHookEx(self._mouse_hook, code, wparam, lparam)
+
+    def _click_was_injected(self) -> bool:
+        """Whether the button-up being handled came from SendInput. Unknown counts as injected."""
+        src = INPUT_MESSAGE_SOURCE()
+        if user32.GetCurrentInputMessageSource(ctypes.byref(src)) and src.originId == IMO_INJECTED:
+            return True
+        seen = self._last_left_up
+        if seen is None or time.monotonic() - seen[0] > 1.0:
+            return True
+        return seen[1]
 
     def _raw_input(self, lparam) -> None:
         data = RAWINPUTKB()

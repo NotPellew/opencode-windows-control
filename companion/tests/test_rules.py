@@ -43,12 +43,14 @@ def test_follow_up(text, delivery, sent):
 @pytest.mark.parametrize(
     "stable, early",
     [
-        ("öffne edge", "öffne edge"),
-        ("bitte öffne den browser", "bitte öffne den browser"),
-        ("öffne", None),  # one word is not a request yet
-        ("lösche die datei", None),
-        ("öffne den ordner und lösche", None),  # consequential words never start early
-        ("send the email", None),
+        ("öffne outlook und", "öffne outlook"),
+        ("bitte öffne den browser und such", "öffne den browser"),
+        ("öffne edge", None),  # the first clause may still grow into a local action
+        ("navigate to my", None),
+        ("öffne", None),
+        ("lösche die datei und", None),
+        ("öffne den ordner und lösche", "öffne den ordner"),  # only the reversible first clause
+        ("send the email and", None),
     ],
 )
 def test_early_start(stable, early):
