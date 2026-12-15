@@ -1,0 +1,114 @@
+# owc-voice: talk to your Windows desktop
+
+A small companion for the `desktop` agent: you turn listening on and speak. The desktop agent
+starts acting while you are still talking, and you can stop it at any time.
+
+Windows 10 (2004+) and 11. No admin rights. German and English speech, recognized on this PC.
+
+## Start
+
+Needs [uv](https://docs.astral.sh/uv/), [OpenCode](https://opencode.ai) (signed in to a model
+provider) and Windows-MCP (`uv tool install windows-mcp`), as in the main README.
+
+```powershell
+uv run --project companion owc-voice
+```
+
+Or double-click `companion\start.cmd`. The first start downloads the speech models into
+`%LOCALAPPDATA%\owc-voice\models` (Vosk German and English, about 90 MB) and the faster-whisper
+`small` model (about 480 MB, into the Hugging Face cache). After that, the companion starts in about
+20 seconds, most of it Windows-MCP.
+
+Log: `%LOCALAPPDATA%\owc-voice\logs\owc-voice.log`.
+
+## Use
+
+- **Ctrl+Alt+Space** turns listening on and off. While it is on, just speak; there is no key to
+  hold.
+- The pop-up at the top of the screen shows what it heard (grey while you are still speaking), what
+  the agent is doing, and its answer. Clicking the pop-up never takes focus from the app being
+  driven.
+- **Mute** closes the microphone, so you can talk to people. Nothing heard while muted is acted
+  on. **Off** does the same and also shows the companion as off.
+- **Stop**, saying **"Stopp" / "Stop" / "Abbrechen"**, or pressing **Esc twice** stops the agent at
+  once. It does not wait for the model. The companion interrupts the run, rejects anything waiting
+  for approval, drops queued requests and gives the mouse and keyboard back. After a stop, nothing
+  happens until you ask for something new.
+- When the agent wants to do something hard to undo (delete, send, …), the pop-up shows exactly what
+  and waits for **Allow once** or **Deny**. Only a real click counts. Spoken "yes" does not, and the
+  agent's own (synthetic) clicks on Allow are ignored. Approval waits until you have finished
+  speaking.
+- Follow-ups while it works: "Jetzt auf Englisch" adjusts the running task; "Danach …" / "After
+  that …" queues; "Nein, warte …" / "No, wait …" interrupts and sends the rest.
+
+Simple, reversible openers run without the model, as soon as the words are clear: "Öffne Edge",
+"Öffne den Editor" (a new, empty tab), "Öffne den Rechner", "Navigate to my Downloads folder", and
+"such das Jira-Ticket über …" when a Jira search URL is set. Everything else goes to the model.
+
+## Settings
+
+`%APPDATA%\owc-voice\config.toml`, all optional:
+
+```toml
+model = "opencode-go/deepseek-v4.1-flash"  # default: OpenCode's default model
+language = "auto"                  # auto | de | en
+hotkey = "ctrl+alt+space"
+start_listening = true
+whisper_model = "small"            # used only when the streaming recognizer is unsure
+use_whisper = true
+fast_final_confidence = 0.90       # streaming result is used as final at or above this confidence
+early_start = true                 # start reversible first steps before you finish speaking
+input_device = ""                  # microphone name or index; empty = Windows default
+windows_mcp_consent_seconds = 0    # Windows-MCP's takeover countdown (your request is the consent)
+windows_mcp_idle_seconds = 2.0     # after you touch mouse/keyboard, the AI waits this long
+jira_search_url = "https://issues.apache.org/jira/issues/?jql=text~%22{query}%22"
+browser_args = []                  # e.g. ["--inprivate"]
+remote_stt_url = ""                # opt-in: OpenAI-compatible transcription; audio leaves the PC
+```
+
+Command-line options override the file; see `owc-voice --help`.
+
+## How it works
+
+- The companion starts its **own Windows-MCP** (loopback HTTP, random key) and its **own
+  `opencode serve`** (loopback, random password, never logged). It loads the desktop plugin
+  through a generated file in `%LOCALAPPDATA%\owc-voice\workspace\.opencode\plugins`, so your
+  OpenCode config is not changed. Owning Windows-MCP lets the companion hand the desktop back
+  itself (`ControlStatus(release=true)`) on Stop and before every approval, without asking the
+  model. If Windows-MCP does not answer, it is restarted, and its input hooks go with it. Both
+  servers end when the companion ends, even after a crash (Windows job object).
+- Speech: microphone → Silero VAD (end of utterance) → Vosk streaming recognizers for German and
+  English (live partials and stop words; the more confident language wins) → final text. When Vosk
+  is unsure, faster-whisper decides.
+- It writes `%LOCALAPPDATA%\opencode-windows-control\state.json`
+  (`provisional` / `final` / `stopped`). The plugin reads this file before every desktop call:
+  stopped refuses everything, provisional refuses risky calls.
+- The pop-up is excluded from screenshots and from Windows-MCP's element list
+  (`WINDOWS_MCP_EXCLUDE_PROCESSES`). It has no child controls for the agent to find.
+
+## Tests
+
+```powershell
+uv run --project companion pytest -q            # offline: no model, desktop, mic or network
+```
+
+Live tests drive the real app with WAV files instead of a voice (`--wav-input`), so nothing is
+played through the speakers:
+
+```powershell
+uv run --project companion owc-voice --wav-input --scenario companion/scenarios/gonogo_notepad.txt --report report.json
+```
+
+`companion/scenarios/*.txt` lists the steps (see `owc_voice/scenario.py`). `companion/tools/make_wavs.ps1`
+regenerates the spoken fixtures with the Windows speech synthesizer.
+
+## Known limits
+
+- Esc twice and the hotkey are tested with synthetic key presses only. While the AI holds the
+  desktop, Windows-MCP swallows physical keys. Esc twice is read through Raw Input, which Windows-MCP
+  itself relies on to see physical mouse movement through its hooks. That a physical Esc gets through
+  the same way is expected but not yet verified.
+- While the AI holds the desktop, a physical click on the pop-up first counts as taking the mouse
+  back (move the mouse a little). The pop-up hands control back before showing Allow/Deny.
+- A standalone `.exe` is not built yet. PyInstaller (`--onedir`, with `vosk`, `ctranslate2` and
+  `onnxruntime` binaries collected) is the planned route.

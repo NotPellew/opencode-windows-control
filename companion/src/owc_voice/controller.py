@@ -121,6 +121,7 @@ class Controller:
         self.session_idle_s = session_idle_s
         self.log_transcripts = log_transcripts
         self.on_view: Callable[[View], None] = lambda v: None
+        self.lag_ms: Callable[[], float] = lambda: 0.0
         self._lock = threading.RLock()
         self._net = ThreadPoolExecutor(max_workers=1, thread_name_prefix="owc-prompt")  # keeps prompt order
         self._stopper = ThreadPoolExecutor(max_workers=4, thread_name_prefix="owc-stop")
@@ -142,7 +143,10 @@ class Controller:
         self.heard_provisional = False
         self.permission: dict | None = None
         self._held_permissions: list[dict] = []
+        self._context_notes: list[str] = []  # local actions the model has not heard about
         self._tool_names: dict[str, str] = {}
+        self._tool_started: dict[str, float] = {}
+        self.tokens = {"input": 0, "output": 0, "reasoning": 0, "cache_read": 0}
         self._text_parts: dict[str, list[str]] = {}
         self._last_activity = 0.0
         self._utt: _Utterance | None = None
@@ -269,7 +273,7 @@ class Controller:
                     if utt is None or utt.consumed:
                         return
                     utt.consumed = True
-                log.info("stop word heard (%s partial): %r", lang, text)
+                log.info("stop word heard (%s partial): %r; listener lag %.0f ms", lang, text, self.lag_ms())
                 self.stop("voice")
                 return
         if partial is None:
@@ -284,7 +288,9 @@ class Controller:
             early = None
             idle = self.phase not in (Phase.WORKING, Phase.APPROVAL, Phase.STARTING)
             if self.local is not None and idle and not utt.local and not utt.early_text:
-                intent = localintent.parse_prefix(partial.stable)
+                intent = None
+                for stable in self._streaming.stable_prefixes().values():
+                    intent = intent or localintent.parse_prefix(stable)
                 if intent is not None:
                     utt.local.append(intent)
                     utt.metrics.local_action = time.monotonic()
@@ -358,7 +364,7 @@ class Controller:
             m.transcript = now
             m.source = source
             m.text = text if self.log_transcripts else ""
-            log.info("heard (%s, %d ms after speech end): %r", source, int((now - m.speech_end) * 1000),
+            log.info("heard (%s, %d ms after speech end, lag %.0f ms): %r", source, int((now - m.speech_end) * 1000), self.lag_ms(),
                      text if self.log_transcripts else "…")
             if textrules.is_stop_command(text):
                 self._refresh()
@@ -376,6 +382,10 @@ class Controller:
             if done_note is None:
                 self._refresh()
                 return  # the companion did all of it; no model needed
+            if self._context_notes:
+                earlier = "; ".join(self._context_notes)
+                self._context_notes.clear()
+                text = f"{text}\n\n(Earlier, without you, the voice companion {earlier}.)"
             if done_note:
                 text = f"{text}\n\n(Already done by the voice companion: {done_note}. Continue from the current screen.)"
             if utt.early_text and self.session_id and self.phase is not Phase.STOPPED:
@@ -429,6 +439,7 @@ class Controller:
                 done.append(intent)
         if done and localintent.is_fully_covered(text, done[0]):
             self._begin_run(Mode.FINAL) if not utt.local else self._set_mode(Mode.FINAL)
+            self._context_notes.append(done[0].describe())  # the model hears about it next time
             self.phase = Phase.DONE
             self.step = ""
             self.answer = done[0].describe()
@@ -620,12 +631,27 @@ class Controller:
             elif kind == "session.tool.called":
                 name = self._tool_names.get(d.get("id", ""), "")
                 self.step = T("step") + ": " + _describe_call(name, d.get("input") or {})
+                self._tool_started[d.get("id", "")] = time.monotonic()
+                log.info("tool call %s", _describe_call(name, d.get("input") or {}) if self.log_transcripts else name)
                 if self._pending_metrics is not None and not self._pending_metrics.first_tool:
                     self._pending_metrics.first_tool = time.monotonic()
                     report = self._pending_metrics.report()
                     self.metrics.append(report)
                     metrics_log.info(json.dumps(report, ensure_ascii=False))
                     self._pending_metrics = None
+            elif kind in ("session.tool.success", "session.tool.failed"):
+                started = self._tool_started.pop(d.get("id", ""), None)
+                name = self._tool_names.get(d.get("id", ""), "")
+                log.info("tool %s %s in %d ms", name, "ok" if kind.endswith("success") else "FAILED",
+                         int((time.monotonic() - started) * 1000) if started else -1)
+                return
+            elif kind == "session.usage.updated":
+                tokens = d.get("tokens") or {}
+                self.tokens["input"] += int(tokens.get("input") or 0)
+                self.tokens["output"] += int(tokens.get("output") or 0)
+                self.tokens["reasoning"] += int(tokens.get("reasoning") or 0)
+                self.tokens["cache_read"] += int((tokens.get("cache") or {}).get("read") or 0)
+                return
             elif kind == "session.text.delta":
                 self._text_parts.setdefault(d.get("assistantMessageID", ""), []).append(str(d.get("delta", "")))
             elif kind == "session.text.ended":

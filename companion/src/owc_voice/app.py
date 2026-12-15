@@ -219,6 +219,7 @@ class App:
         self.controller = c
         c.on_view = self.overlay.update if self.overlay else (lambda v: None)
         self.listener = Listener(on_utterance=c.on_utterance, on_speaking=c.on_speaking, on_voice=c.on_voice)
+        c.lag_ms = lambda: self.listener.lag_s * 1000
         if self.args.wav_input:
             self.feeder = WavFeeder(self.listener)
         else:

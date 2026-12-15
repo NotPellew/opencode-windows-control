@@ -93,6 +93,8 @@ class Listener:
         self._thread = threading.Thread(target=self._run, name="owc-vad", daemon=True)
         self._thread.start()
         self.dropped_blocks = 0
+        self.lag_s = 0.0
+        self.max_lag_s = 0.0
 
     def new_generation(self) -> None:
         """Forget audio and any utterance in progress (on mute, off and stop)."""
@@ -124,6 +126,8 @@ class Listener:
                 self._set_speaking(False)
             if gen != self.generation:
                 continue  # captured before a mute/off/stop
+            self.lag_s = time.monotonic() - captured_at  # how far analysis runs behind capture
+            self.max_lag_s = max(self.max_lag_s, self.lag_s)
             buf = np.concatenate([self._pending, samples])
             n = len(buf) // FRAME
             # `captured_at` is when the last sample of `samples` (and of `buf`) was captured.

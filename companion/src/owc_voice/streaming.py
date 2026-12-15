@@ -16,7 +16,10 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import queue
 import shutil
+import threading
+import time
 import urllib.request
 import zipfile
 from collections.abc import Callable
@@ -81,73 +84,164 @@ def common_prefix_words(a: str, b: str) -> str:
     return " ".join(out)
 
 
+class _LangWorker:
+    """One Vosk recognizer on its own thread; Vosk releases the GIL while decoding, so
+    German and English decode in parallel and `accept()` never waits for them."""
+
+    def __init__(self, lang: str, model) -> None:
+        from vosk import KaldiRecognizer
+
+        self.lang = lang
+        self._model = model
+        self._Kaldi = KaldiRecognizer
+        self._queue: queue.Queue = queue.Queue()
+        self._lock = threading.Lock()
+        self.utterance = 0
+        self.text = ""
+        self._done: list[str] = []
+        self._done_conf: list[float] = []
+        self._final: dict[int, FastFinal] = {}
+        self._final_ready = threading.Condition(self._lock)
+        self._rec = None
+        self._partial_at = 0.0
+        threading.Thread(target=self._run, name=f"owc-vosk-{lang}", daemon=True).start()
+
+    def reset(self, utterance: int) -> None:
+        self._queue.put(("reset", utterance))
+
+    def feed(self, utterance: int, pcm: bytes) -> None:
+        self._queue.put(("audio", utterance, pcm))
+
+    def request_final(self, utterance: int) -> None:
+        self._queue.put(("final", utterance))
+
+    def wait_final(self, utterance: int, timeout: float) -> FastFinal | None:
+        with self._final_ready:
+            self._final_ready.wait_for(lambda: utterance in self._final, timeout)
+            return self._final.pop(utterance, None)
+
+    def snapshot(self, utterance: int) -> str:
+        with self._lock:
+            return self.text if self.utterance == utterance else ""
+
+    def _run(self) -> None:
+        while True:
+            item = self._queue.get()
+            kind, utt = item[0], item[1]
+            if kind == "reset":
+                rec = self._Kaldi(self._model, 16000)
+                rec.SetWords(True)
+                with self._lock:
+                    self._rec, self.utterance, self.text = rec, utt, ""
+                    self._done, self._done_conf = [], []
+                continue
+            if utt != self.utterance or self._rec is None:
+                continue
+            if kind == "audio":
+                if self._rec.AcceptWaveform(item[2]):
+                    res = json.loads(self._rec.Result())
+                    if res.get("text"):
+                        self._done.append(res["text"])
+                        self._done_conf.extend(w.get("conf", 0.0) for w in res.get("result", []))
+                    text = " ".join(self._done)
+                elif self._queue.empty() or time.monotonic() - self._partial_at >= 0.3:
+                    # A partial result costs about as much as decoding: skip it while behind.
+                    self._partial_at = time.monotonic()
+                    partial = json.loads(self._rec.PartialResult()).get("partial", "")
+                    text = " ".join([*self._done, partial]).strip()
+                else:
+                    continue
+                with self._lock:
+                    self.text = text
+            elif kind == "final":
+                res = json.loads(self._rec.FinalResult())
+                texts = [*self._done, res.get("text", "")]
+                confs = self._done_conf + [w.get("conf", 0.0) for w in res.get("result", [])]
+                result = FastFinal(" ".join(t for t in texts if t).strip(), self.lang,
+                                   float(np.mean(confs)) if confs else 0.0)
+                with self._final_ready:
+                    self.text = result.text
+                    self._final[utt] = result
+                    self._final_ready.notify_all()
+
+
 class StreamingRecognizer:
-    """Feed 16 kHz float32 audio of one utterance; get partials as they change."""
+    """Feed 16 kHz float32 audio of one utterance; get partials as they change.
+
+    Partials shown to the person come from the language of the previous utterance (the
+    first guess is the first configured language); stop words and the stable prefixes
+    used for early local actions are checked in every language; the final text comes
+    from the language whose words carry the higher confidence.
+    """
+
+    settle_s = 0.25  # an unchanged partial counts as stable after this long
+    chunk_s = 0.10  # decode in chunks: a partial result per 32 ms frame costs too much
 
     def __init__(self, model_paths: dict[str, Path], languages: list[str]) -> None:
-        from vosk import KaldiRecognizer, Model, SetLogLevel
+        from vosk import Model, SetLogLevel
 
         SetLogLevel(-1)
-        self._Kaldi = KaldiRecognizer
-        self._models = {lang: Model(str(model_paths[lang])) for lang in languages}
-        self._recs: dict = {}
-        self._last: dict[str, str] = {}
-        self._prev_best = ""
+        self._workers = {lang: _LangWorker(lang, Model(str(model_paths[lang]))) for lang in languages}
+        self.language = languages[0]
+        self._utt = 0
         self.reset()
 
     def reset(self) -> None:
-        self._recs = {}
-        for lang, model in self._models.items():
-            r = self._Kaldi(model, 16000)
-            r.SetWords(True)
-            r.SetPartialWords(True)
-            self._recs[lang] = r
-        self._last = {lang: "" for lang in self._models}
-        self._conf = {lang: 0.0 for lang in self._models}
-        self._prev_best = ""
-        self._done_text = {lang: [] for lang in self._models}
-        self._done_conf = {lang: [] for lang in self._models}
+        self._utt += 1
+        for w in self._workers.values():
+            w.reset(self._utt)
+        self._buffer: list[np.ndarray] = []
+        self._buffered = 0
+        self._prev: dict[str, str] = {lang: "" for lang in self._workers}
+        self._stable: dict[str, str] = {lang: "" for lang in self._workers}
+        self._changed_at: dict[str, float] = {lang: time.monotonic() for lang in self._workers}
+        self._shown = ""
 
     def accept(self, samples: np.ndarray) -> Partial | None:
-        """Returns a Partial when the best hypothesis changed."""
-        pcm = (np.clip(samples, -1, 1) * 32767).astype("<i2").tobytes()
-        for lang, r in self._recs.items():
-            if r.AcceptWaveform(pcm):
-                # Vosk closed a segment on its own (a pause inside the utterance).
-                res = json.loads(r.Result())
-                if res.get("text"):
-                    self._done_text[lang].append(res["text"])
-                    self._done_conf[lang].extend(w.get("conf", 0.0) for w in res.get("result", []))
-                self._last[lang] = " ".join(self._done_text[lang])
-            else:
-                res = json.loads(r.PartialResult())
-                words = res.get("partial_result") or []
-                confs = self._done_conf[lang] + [w.get("conf", 0.0) for w in words]
-                self._conf[lang] = float(np.mean(confs)) if confs else 0.0
-                self._last[lang] = " ".join([*self._done_text[lang], res.get("partial", "")]).strip()
-        lang = self.best_language()
-        text = self._last[lang]
-        if not text or text == self._prev_best:
+        """Returns a Partial when the shown hypothesis or its stable part changed."""
+        self._buffer.append(samples)
+        self._buffered += len(samples)
+        if self._buffered >= self.chunk_s * 16000:
+            pcm = (np.clip(np.concatenate(self._buffer), -1, 1) * 32767).astype("<i2").tobytes()
+            self._buffer, self._buffered = [], 0
+            for w in self._workers.values():
+                w.feed(self._utt, pcm)
+        now = time.monotonic()
+        for lang, w in self._workers.items():
+            text = w.snapshot(self._utt)
+            if text != self._prev[lang]:
+                self._stable[lang] = common_prefix_words(self._prev[lang], text)
+                self._prev[lang] = text
+                self._changed_at[lang] = now
+            elif text and now - self._changed_at[lang] >= self.settle_s:
+                # Words that stood unchanged for a moment are stable too.
+                self._stable[lang] = text
+        text = self._prev[self.language]
+        key = text + "\x00" + self._stable[self.language]
+        if not text or key == self._shown:
             return None
-        stable = common_prefix_words(self._prev_best, text)
-        self._prev_best = text
-        return Partial(text=text, language=lang, stable=stable)
+        self._shown = key
+        return Partial(text=text, language=self.language, stable=self._stable[self.language])
 
-    def best_language(self) -> str:
-        return max(self._conf, key=lambda k: (self._conf[k], k == next(iter(self._conf))))
+    def stable_prefixes(self) -> dict[str, str]:
+        return dict(self._stable)
 
     def any_partial(self) -> dict[str, str]:
         """Latest partial per language (stop words are checked in every language)."""
-        return dict(self._last)
+        return dict(self._prev)
 
-    def final(self) -> FastFinal:
-        best: FastFinal | None = None
-        for lang, r in self._recs.items():
-            res = json.loads(r.FinalResult())
-            texts = [*self._done_text[lang], res.get("text", "")]
-            confs = self._done_conf[lang] + [w.get("conf", 0.0) for w in res.get("result", [])]
-            cand = FastFinal(" ".join(t for t in texts if t).strip(), lang, float(np.mean(confs)) if confs else 0.0)
-            if best is None or cand.confidence > best.confidence:
-                best = cand
-        assert best is not None
+    def final(self, timeout: float = 2.0) -> FastFinal:
+        if self._buffer:
+            pcm = (np.clip(np.concatenate(self._buffer), -1, 1) * 32767).astype("<i2").tobytes()
+            self._buffer, self._buffered = [], 0
+            for w in self._workers.values():
+                w.feed(self._utt, pcm)
+        for w in self._workers.values():
+            w.request_final(self._utt)
+        results = [r for w in self._workers.values() if (r := w.wait_final(self._utt, timeout)) is not None]
+        if not results:
+            return FastFinal("", self.language, 0.0)
+        best = max(results, key=lambda r: (r.confidence, r.language == self.language))
+        if best.text:
+            self.language = best.language
         return best

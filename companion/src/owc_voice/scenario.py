@@ -10,6 +10,7 @@ relative to the scenario file. Steps:
   sleep SECONDS
   expect-answer TEXT|TEXT  the final answer contains one of these (case-insensitive)
   expect-approval TEXT     the Allow/Deny text shown contains TEXT
+  expect-pending           an approval is still waiting (e.g. after an injected click on Allow)
   approve                  stands in for the person's physical click on Allow (logged as such)
   click BUTTON             a synthetic (injected) click on a pop-up button; Allow must ignore it
   esc2                     two synthetic Esc presses (needs --accept-injected-esc)
@@ -110,7 +111,7 @@ def run_scenario(app, path: Path) -> dict:
     if c is not None and c.phase in (Phase.WORKING, Phase.STARTING, Phase.APPROVAL):
         c.stop("scenario-end")
         time.sleep(1.0)
-    result.update(ok=ok, metrics=c.metrics if c else [], stops=c.stop_log if c else [],
+    result.update(ok=ok, metrics=c.metrics if c else [], tokens=c.tokens if c else {}, stops=c.stop_log if c else [],
                   injected_allow_ignored=app.overlay.injected_allow_ignored if app.overlay else None)
     return result
 
@@ -167,6 +168,8 @@ def _step(app, c, cmd: str, rest: list[str], base: Path, marks: dict) -> tuple[b
         hit = _wait(lambda: c.permission is not None, 90)
         shown = c.view().permission
         return hit and want in shown.lower(), f"shown={shown!r}"
+    if cmd == "expect-pending":
+        return c.permission is not None, f"permission pending={c.permission is not None}"
     if cmd == "approve":
         if c.permission is None:
             return False, "nothing to approve"
