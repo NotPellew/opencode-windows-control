@@ -16,6 +16,7 @@ relative to the scenario file. Steps:
   approve                  stands in for the person's physical click on Allow (logged as such)
   click BUTTON             a synthetic (injected) click on a pop-up button (allow, deny, mute, unmute,
                            turn_off, turn_on, stop); Allow, Unmute and Turn on must ignore it
+  expect-warning yes|no [SECONDS]  the pop-up warns (e.g. the microphone delivers silence)
   expect-muted yes|no      the microphone's muted setting
   expect-listening yes|no  the on/off setting
   fixture-mark             remember where the demo fixtures' log ends (fixtures/serve.py)
@@ -356,6 +357,11 @@ def _step(app, c, cmd: str, rest: list[str], base: Path, marks: dict) -> tuple[b
         )
         subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, timeout=30)
         return out.exists(), str(out)
+    if cmd == "expect-warning":
+        timeout = float(rest[1]) if len(rest) > 1 else 5
+        want = rest[0] == "yes"
+        hit = _wait(lambda: bool(c.view().warning) == want, timeout)
+        return hit, f"warning={c.view().warning!r}; mic level max lag {app.listener.max_lag_s * 1000:.0f} ms"
     if cmd in ("expect-muted", "expect-listening"):
         want = rest[0] == "yes"
         got = c.muted if cmd == "expect-muted" else c.listening

@@ -244,6 +244,7 @@ class View:
     detail: str = ""  # current step or final answer
     permission: str = ""  # non-empty while Allow/Deny is shown
     hint: str = ""  # how to stop, while the agent acts
+    warning: str = ""  # e.g. the microphone delivers silence
     buttons: tuple[Button, ...] = field(default_factory=tuple)
 
 
@@ -406,6 +407,8 @@ class Overlay:
     def _rows(self, hdc, view: View, width: int) -> list[tuple[str, str, int, int, str]]:
         """(text, font, color, height, kind) for each row below the header."""
         rows = []
+        if view.warning:
+            rows.append((view.warning, "body", COLORS["amber"], self._measure(hdc, view.warning, "body", width, 2), "text"))
         if view.heard:
             text = ("… " if view.heard_provisional else "") + "„" + view.heard + "“"
             rows.append((text, "body", DIM if view.heard_provisional else FG, self._measure(hdc, text, "body", width, 2), "text"))

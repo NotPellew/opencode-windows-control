@@ -144,7 +144,7 @@ class App:
                                          buttons=(Button("quit", "Quit", "danger"),)))
 
     def _start(self) -> None:
-        from .audio import Listener, Microphone, WavFeeder
+        from .audio import Listener, Microphone, SilenceWatch, WavFeeder
         from .controller import Controller
         from .localintent import LocalActions
         from .opencode import OpenCodeClient, OpenCodeServer, default_plugin_path
@@ -236,7 +236,12 @@ class App:
         )
         self.controller = c
         c.on_view = self.overlay.update if self.overlay else (lambda v: None)
-        self.listener = Listener(on_utterance=c.on_utterance, on_speaking=c.on_speaking, on_voice=c.on_voice)
+        on_level = lambda dbfs: None  # noqa: E731
+        if not self.args.wav_input:
+            silence = SilenceWatch()
+            on_level = lambda dbfs: c.set_mic_silent(silence.observe(dbfs, time.monotonic()))  # noqa: E731
+        self.listener = Listener(on_utterance=c.on_utterance, on_speaking=c.on_speaking, on_voice=c.on_voice,
+                                 on_level=on_level)
         c.lag_ms = lambda: self.listener.lag_s * 1000
         if self.args.wav_input:
             self.feeder = WavFeeder(self.listener)

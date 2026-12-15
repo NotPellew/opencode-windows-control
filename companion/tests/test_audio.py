@@ -78,3 +78,30 @@ def test_silero_ignores_silence_and_hum():
     hum = (0.05 * np.sin(2 * np.pi * 50 * t)).astype(np.float32)
     vad, e = SileroVad(), Endpointer()
     assert [u for f in frames_of(hum) if (u := e.push(f, vad(f)))] == []
+
+
+@pytest.mark.parametrize(
+    "levels, silent",
+    [
+        ([-120.0] * 21, True),  # exact zeros (privacy block) for 2 s
+        ([-90.0] * 21, True),  # a hardware-muted array, as measured on a test laptop
+        ([-90.0] * 19, False),  # under 2 s
+        ([-70.0] * 30, False),  # a quiet room through a working microphone
+        ([-90.0] * 15 + [-60.0] + [-90.0] * 15, False),  # a sound restarts the count
+    ],
+)
+def test_silence_is_reported_after_two_seconds_below_the_noise_floor(levels, silent):
+    from owc_voice.audio import SilenceWatch
+
+    watch = SilenceWatch()
+    results = [watch.observe(level, i * 0.1) for i, level in enumerate(levels)]
+    assert results[-1] is silent
+
+
+def test_a_closed_microphone_does_not_count_as_silence():
+    from owc_voice.audio import SilenceWatch
+
+    watch = SilenceWatch()
+    for i in range(15):
+        watch.observe(-120.0, i * 0.1)
+    assert watch.observe(-120.0, 10.0) is False  # reopened after a gap: the count starts again

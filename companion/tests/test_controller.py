@@ -786,3 +786,13 @@ def test_the_pop_up_says_how_to_stop_only_while_the_agent_acts(rig, wait_until):
     assert rig.ctl.view().hint != ""
     rig.ctl.stop("button")
     assert rig.ctl.view().hint == ""
+
+
+def test_a_silent_microphone_is_shown_while_listening(rig):
+    rig.ctl.set_mic_silent(True)
+    assert rig.ctl.view().warning != ""
+    rig.ctl.set_muted(True)
+    assert rig.ctl.view().warning == ""  # muted on purpose: nothing to warn about
+    rig.ctl.set_muted(False)
+    rig.ctl.set_mic_silent(False)
+    assert rig.ctl.view().warning == ""
