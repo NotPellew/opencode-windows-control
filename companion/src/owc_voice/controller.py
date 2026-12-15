@@ -1,0 +1,689 @@
+"""Utterances, runs and cancellation: the companion's state machine.
+
+Threads that call in: the VAD thread (partials, utterances), the SSE thread (OpenCode
+events), the main thread (pop-up buttons, hotkey, Esc twice) and the recognition worker.
+All state lives under one lock; network calls run on worker threads, never under it.
+The stop path never waits for the model or for any other queue.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from enum import Enum
+
+import numpy as np
+
+from . import localintent, textrules
+from .i18n import T
+from .opencode import Event, OpenCodeClient
+from .overlay import Button, View
+from .statefile import Mode, StateFile
+
+log = logging.getLogger(__name__)
+metrics_log = logging.getLogger("owc_voice.metrics")
+
+
+class Phase(Enum):
+    IDLE = "idle"
+    STARTING = "starting"  # provisional request sent, waiting for the rest
+    WORKING = "working"
+    APPROVAL = "approval"
+    DONE = "done"
+    FAILED = "failed"
+    STOPPED = "stopped"
+
+
+@dataclass
+class Metrics:
+    """Timestamps (time.monotonic) of one request, for the latency report."""
+
+    speech_start: float = 0.0
+    speech_end: float = 0.0
+    endpoint: float = 0.0
+    transcript: float = 0.0
+    early_prompt: float = 0.0
+    local_action: float = 0.0
+    final_prompt: float = 0.0
+    first_tool: float = 0.0
+    source: str = ""
+    text: str = ""
+
+    def report(self) -> dict:
+        def ms(a: float, b: float) -> int | None:
+            return int((b - a) * 1000) if a and b else None
+
+        return {
+            "text": self.text,
+            "final_source": self.source,
+            "speech_end_to_transcript_ms": ms(self.speech_end, self.transcript),
+            "endpoint_to_transcript_ms": ms(self.endpoint, self.transcript),
+            "speech_end_to_first_tool_ms": ms(self.speech_end, self.first_tool),
+            "speech_start_to_early_prompt_ms": ms(self.speech_start, self.early_prompt),
+            "speech_start_to_local_action_ms": ms(self.speech_start, self.local_action),
+            "local_action_before_speech_end_ms": (
+                int((self.speech_end - self.local_action) * 1000) if self.local_action and self.speech_end else None
+            ),
+            "first_tool_before_speech_end_ms": (
+                int((self.speech_end - self.first_tool) * 1000) if self.first_tool and self.speech_end else None
+            ),
+        }
+
+
+@dataclass
+class _Utterance:
+    """The utterance being spoken right now."""
+
+    generation: int
+    started: float
+    early_text: str = ""  # provisional text already sent, if any
+    consumed: bool = False  # a stop word ended it; drop the final text
+    partial: str = ""
+    local: list = field(default_factory=list)  # localintent.Intent already carried out
+    metrics: Metrics = field(default_factory=Metrics)
+
+
+class Controller:
+    def __init__(
+        self,
+        oc: OpenCodeClient,
+        statefile: StateFile,
+        release_desktop: Callable[[], str],
+        set_mic: Callable[[bool], None],
+        new_audio_generation: Callable[[], int],
+        streaming,  # StreamingRecognizer | None
+        recognize_final: Callable[[np.ndarray], tuple[str, str]] | None,
+        agent: str = "desktop",
+        model: tuple[str, str] | None = None,
+        fast_final_confidence: float = 0.9,
+        early_start: bool = True,
+        session_idle_s: float = 900,
+        log_transcripts: bool = True,
+        local: localintent.LocalActions | None = None,
+    ) -> None:
+        self.local = local
+        self.oc = oc
+        self.statefile = statefile
+        self._release_desktop = release_desktop
+        self._set_mic = set_mic
+        self._new_audio_generation = new_audio_generation
+        self._streaming = streaming
+        self._recognize_final = recognize_final
+        self.agent = agent
+        self.model = model
+        self.fast_final_confidence = fast_final_confidence
+        self.early_start = early_start
+        self.session_idle_s = session_idle_s
+        self.log_transcripts = log_transcripts
+        self.on_view: Callable[[View], None] = lambda v: None
+        self._lock = threading.RLock()
+        self._net = ThreadPoolExecutor(max_workers=1, thread_name_prefix="owc-prompt")  # keeps prompt order
+        self._stopper = ThreadPoolExecutor(max_workers=4, thread_name_prefix="owc-stop")
+        self._stt = ThreadPoolExecutor(max_workers=1, thread_name_prefix="owc-stt")
+        # Microphone
+        self.listening = False
+        self.muted = False
+        self.audio_generation = 0
+        self.speaking = False
+        self.transcribing = False
+        # Agent
+        self.session_id: str | None = None
+        self.run = 0
+        self.phase = Phase.IDLE
+        self.step = ""
+        self.answer = ""
+        self.error = ""
+        self.heard = ""
+        self.heard_provisional = False
+        self.permission: dict | None = None
+        self._held_permissions: list[dict] = []
+        self._tool_names: dict[str, str] = {}
+        self._text_parts: dict[str, list[str]] = {}
+        self._last_activity = 0.0
+        self._utt: _Utterance | None = None
+        self._pending_metrics: Metrics | None = None
+        self.metrics: list[dict] = []
+        self.events_seen: list[str] = []
+        self.stop_log: list[dict] = []
+
+    # ------------------------------------------------------------------ view -----------
+    def view(self) -> View:
+        with self._lock:
+            if not self.listening:
+                mic, mic_color = T("off"), "grey"
+            elif self.muted:
+                mic, mic_color = T("muted"), "amber"
+            elif self.speaking:
+                mic, mic_color = T("hearing"), "blue"
+            elif self.transcribing:
+                mic, mic_color = T("transcribing"), "blue"
+            else:
+                mic, mic_color = T("listening"), "green"
+            agent, color = {
+                Phase.IDLE: (T("ready"), "dim"),
+                Phase.STARTING: (T("starting"), "blue"),
+                Phase.WORKING: (T("acting"), "blue"),
+                Phase.APPROVAL: (T("approval"), "amber"),
+                Phase.DONE: (T("done"), "green"),
+                Phase.FAILED: (T("failed"), "red"),
+                Phase.STOPPED: (T("stopped"), "red"),
+            }[self.phase]
+            if self.phase in (Phase.WORKING, Phase.STARTING) and self.step:
+                detail = self.step
+            elif self.phase is Phase.FAILED:
+                detail = self.error
+            else:
+                detail = self.answer
+            buttons = []
+            if self.permission is not None:
+                buttons += [Button("allow", T("allow"), "primary"), Button("deny", T("deny"))]
+            buttons += [
+                Button("mute", T("unmute") if self.muted else T("mute")),
+                Button("toggle", T("turn_off") if self.listening else T("turn_on")),
+                Button("stop", T("stop"), "danger"),
+            ]
+            return View(
+                mic=mic, mic_color=mic_color, agent=agent, agent_color=color, heard=self.heard,
+                heard_provisional=self.heard_provisional, detail=detail,
+                permission=self._permission_text(self.permission) if self.permission else "",
+                buttons=tuple(buttons),
+            )
+
+    def _refresh(self) -> None:
+        self.on_view(self.view())
+
+    @staticmethod
+    def _permission_text(p: dict) -> str:
+        resources = p.get("resources") or []
+        action = p.get("action", "")
+        label = T("confirm_desktop") if action == "desktop_confirm" else action
+        return f"{label}: " + "; ".join(resources) if resources else label
+
+    # ------------------------------------------------------------------ microphone -----
+    def set_listening(self, on: bool) -> None:
+        with self._lock:
+            if self.listening == on:
+                return
+            self.listening = on
+            self._drop_audio()
+        self._apply_mic()
+
+    def toggle_listening(self) -> None:
+        self.set_listening(not self.listening)
+
+    def set_muted(self, muted: bool) -> None:
+        with self._lock:
+            if self.muted == muted:
+                return
+            self.muted = muted
+            self._drop_audio()
+        self._apply_mic()
+
+    def _drop_audio(self) -> None:
+        """Forget anything heard but not yet acted on (mute, off)."""
+        self.audio_generation = self._new_audio_generation()
+        self.speaking = False
+        self._utt = None
+        if self.heard_provisional:
+            self.heard = ""
+            self.heard_provisional = False
+
+    def _apply_mic(self) -> None:
+        with self._lock:
+            want = self.listening and not self.muted
+        self._set_mic(want)
+        log.info("microphone %s", "on" if want else "off")
+        self._refresh()
+
+    def mic_active(self) -> bool:
+        with self._lock:
+            return self.listening and not self.muted
+
+    # ------------------------------------------------------------------ speech ---------
+    def on_speaking(self, speaking: bool) -> None:
+        with self._lock:
+            self.speaking = speaking
+            if speaking:
+                self._utt = _Utterance(self.audio_generation, time.monotonic())
+                self._utt.metrics.speech_start = time.monotonic()
+            elif self._utt is not None and not self._utt.partial:
+                pass
+        self._refresh()
+
+    def on_voice(self, samples: np.ndarray, started: bool) -> None:
+        """Audio of the utterance in progress (VAD thread)."""
+        if self._streaming is None:
+            return
+        if started:
+            self._streaming.reset()
+        partial = self._streaming.accept(samples)
+        for lang, text in self._streaming.any_partial().items():
+            if text and textrules.is_stop_command(text) and len(textrules.words(text)) <= 2:
+                with self._lock:
+                    utt = self._utt
+                    if utt is None or utt.consumed:
+                        return
+                    utt.consumed = True
+                log.info("stop word heard (%s partial): %r", lang, text)
+                self.stop("voice")
+                return
+        if partial is None:
+            return
+        with self._lock:
+            utt = self._utt
+            if utt is None or utt.consumed or utt.generation != self.audio_generation or not self.mic_active():
+                return
+            utt.partial = partial.text
+            self.heard = partial.text
+            self.heard_provisional = True
+            early = None
+            idle = self.phase not in (Phase.WORKING, Phase.APPROVAL, Phase.STARTING)
+            if self.local is not None and idle and not utt.local and not utt.early_text:
+                intent = localintent.parse_prefix(partial.stable)
+                if intent is not None:
+                    utt.local.append(intent)
+                    utt.metrics.local_action = time.monotonic()
+                    self._begin_run(Mode.PROVISIONAL)
+                    self.phase = Phase.STARTING
+                    self.step = intent.describe()
+                    self.answer = ""
+                    log.info("local action from stable partial %r: %s", partial.stable, intent.kind)
+                    self._stopper.submit(self._safe, "local", lambda: self.local.run(intent))
+            if self.early_start and not utt.early_text and not utt.local and idle:
+                early = textrules.early_start_text(partial.stable)
+            if early:
+                utt.early_text = early
+                utt.metrics.early_prompt = time.monotonic()
+                self._begin_run(Mode.PROVISIONAL)
+                self.phase = Phase.STARTING
+                self.step = ""
+                self.answer = ""
+                self._pending_metrics = utt.metrics
+                log.info("early start from stable partial: %r", early)
+                self._send(textrules.provisional_prompt(early), None)
+        self._refresh()
+
+    def on_utterance(self, heard) -> None:
+        """An utterance ended (VAD thread). `heard` is audio.HeardUtterance."""
+        with self._lock:
+            utt = self._utt
+            self._utt = None
+            if utt is None or utt.generation != heard.generation or heard.generation != self.audio_generation:
+                return
+            if utt.consumed:
+                return
+            if not self.mic_active():
+                return  # muted or turned off while speaking: nothing heard is acted on
+            utt.metrics.speech_end = heard.speech_end_time
+            utt.metrics.endpoint = heard.endpoint_time
+        fast = self._streaming.final() if self._streaming is not None else None
+        use_fast = fast is not None and fast.text and (fast.confidence >= self.fast_final_confidence or self._recognize_final is None)
+        if use_fast:
+            assert fast is not None
+            self._final(utt, fast.text, f"vosk-{fast.language}:{fast.confidence:.2f}")
+            return
+        if fast is not None and fast.text and textrules.is_stop_command(fast.text):
+            self._final(utt, fast.text, "vosk-stop")
+            return
+        if self._recognize_final is None:
+            return
+        with self._lock:
+            self.transcribing = True
+        self._refresh()
+
+        def job() -> None:
+            try:
+                text, source = self._recognize_final(heard.utterance.audio)
+            except Exception:
+                log.exception("speech recognition failed")
+                text, source = "", "error"
+            with self._lock:
+                self.transcribing = False
+            self._final(utt, text, source)
+
+        self._stt.submit(job)
+
+    def _final(self, utt: _Utterance, text: str, source: str) -> None:
+        now = time.monotonic()
+        with self._lock:
+            if utt.generation != self.audio_generation or utt.consumed or not self.mic_active():
+                self._refresh()
+                return
+            m = utt.metrics
+            m.transcript = now
+            m.source = source
+            m.text = text if self.log_transcripts else ""
+            log.info("heard (%s, %d ms after speech end): %r", source, int((now - m.speech_end) * 1000),
+                     text if self.log_transcripts else "…")
+            if textrules.is_stop_command(text):
+                self._refresh()
+                self.stop("voice")
+                return
+            if textrules.is_noise(text):
+                if not utt.early_text:
+                    if self.heard_provisional:
+                        self.heard, self.heard_provisional = "", False
+                    self._refresh()
+                    return
+                text = utt.early_text
+            self.heard, self.heard_provisional = text, False
+            done_note = self._local_at_final(utt, text)
+            if done_note is None:
+                self._refresh()
+                return  # the companion did all of it; no model needed
+            if done_note:
+                text = f"{text}\n\n(Already done by the voice companion: {done_note}. Continue from the current screen.)"
+            if utt.early_text and self.session_id and self.phase is not Phase.STOPPED:
+                # The provisional start already runs; the full request steers it.
+                self._set_mode(Mode.FINAL)
+                m.final_prompt = now
+                self._send(textrules.final_after_provisional_prompt(text), "steer")
+            elif utt.local:
+                # The opener ran locally during speech; the model gets the whole request.
+                self._set_mode(Mode.FINAL)
+                self.phase = Phase.WORKING
+                self._pending_metrics = m
+                m.final_prompt = now
+                self._send(text, None)
+            elif self.phase in (Phase.WORKING, Phase.APPROVAL, Phase.STARTING) and self.session_id:
+                follow = textrules.classify_follow_up(text)
+                log.info("follow-up while working: %s", follow.delivery.value)
+                m.final_prompt = now
+                if follow.delivery is textrules.Delivery.INTERRUPT:
+                    sid = self.session_id
+                    self._net.submit(self._safe, "interrupt", lambda: self.oc.interrupt(sid))
+                    if follow.text:
+                        self._begin_run(Mode.FINAL)
+                        self._pending_metrics = m
+                        self._send(follow.text, None)
+                else:
+                    self._set_mode(Mode.FINAL)
+                    self._send(text, follow.delivery.value)
+            else:
+                self._begin_run(Mode.FINAL)
+                self.phase = Phase.WORKING
+                self.step = ""
+                self.answer = ""
+                self._pending_metrics = m
+                m.final_prompt = now
+                self._send(text, None)
+            self._release_held_permissions()
+        self._refresh()
+
+    def _local_at_final(self, utt: _Utterance, text: str) -> str | None:
+        """Carry out local intents of a final request. None = nothing left for the model;
+        otherwise a note of what was done ("" if nothing)."""
+        if self.local is None or self.phase in (Phase.WORKING, Phase.APPROVAL):
+            return ""
+        done = list(utt.local)
+        if not done:
+            intent = localintent.parse_prefix(text)
+            if intent is not None and localintent.is_fully_covered(text, intent):
+                utt.metrics.local_action = time.monotonic()
+                self._stopper.submit(self._safe, "local", lambda: self.local.run(intent))
+                done.append(intent)
+        if done and localintent.is_fully_covered(text, done[0]):
+            self._begin_run(Mode.FINAL) if not utt.local else self._set_mode(Mode.FINAL)
+            self.phase = Phase.DONE
+            self.step = ""
+            self.answer = done[0].describe()
+            m = utt.metrics
+            report = m.report()
+            self.metrics.append(report)
+            metrics_log.info(json.dumps(report, ensure_ascii=False))
+            return None
+        jira = localintent.parse_jira(text)
+        if jira is not None and self.local.jira_search_url:
+            if not utt.metrics.local_action:
+                utt.metrics.local_action = time.monotonic()
+            self._stopper.submit(self._safe, "local", lambda: self.local.run(jira))
+            done.append(jira)
+        return "; ".join(i.describe() for i in done)
+
+    # ------------------------------------------------------------------ runs -----------
+    def _ensure_session(self) -> str:
+        if self.session_id and time.monotonic() - self._last_activity < self.session_idle_s:
+            return self.session_id
+        sid = self.oc.create_session(self.agent, self.model, "Voice")
+        with self._lock:
+            self.session_id = sid
+        log.info("new session %s", sid)
+        return sid
+
+    def _begin_run(self, mode: Mode) -> None:
+        self.run += 1
+        self._tool_names.clear()
+        self._text_parts.clear()
+        self.error = ""
+        self._mode = mode
+        if self.session_id:
+            self.statefile.write(self.session_id, self.run, mode)
+
+    def _set_mode(self, mode: Mode) -> None:
+        self._mode = mode
+        if self.session_id:
+            self.statefile.write(self.session_id, self.run, mode)
+
+    def _send(self, text: str, delivery: str | None) -> None:
+        run = self.run
+        mode = getattr(self, "_mode", Mode.FINAL)
+
+        def go() -> None:
+            with self._lock:
+                if self.run != run or self.phase is Phase.STOPPED:
+                    return  # stopped or superseded before it left
+                created = self.session_id is None or time.monotonic() - self._last_activity >= self.session_idle_s
+            sid = self._ensure_session()
+            with self._lock:
+                self._last_activity = time.monotonic()
+                if created or self.statefile.session_id != sid:
+                    self.statefile.write(sid, self.run, mode)
+                if self.run != run or self.phase is Phase.STOPPED:
+                    return
+            self.oc.prompt(sid, text, delivery)
+
+        self._net.submit(self._safe, "prompt", go)
+
+    def _safe(self, what: str, fn: Callable[[], object]) -> None:
+        try:
+            fn()
+        except Exception as e:
+            log.warning("%s failed: %s", what, e)
+            with self._lock:
+                if what == "prompt" and self.phase is not Phase.STOPPED:
+                    self.phase = Phase.FAILED
+                    self.error = f"{T('send_failed')}: {e}"
+            self._refresh()
+
+    # ------------------------------------------------------------------ stop -----------
+    def stop(self, reason: str) -> None:
+        """Cancel everything at once, without waiting for the model."""
+        t0 = time.monotonic()
+        with self._lock:
+            sid = self.session_id
+            run = self.run
+            self.phase = Phase.STOPPED
+            self.step = ""
+            self.permission = None
+            self._held_permissions.clear()
+            self._pending_metrics = None
+            if self._utt is not None:
+                self._utt.consumed = True
+            self._mode = Mode.STOPPED
+            if sid:
+                self.statefile.write(sid, run, Mode.STOPPED)  # the plugin refuses desktop calls from here on
+        log.info("STOP (%s) run %d", reason, run)
+        self._refresh()
+        record: dict = {"reason": reason, "run": run, "t0": t0}
+        self.stop_log.append(record)
+
+        def timed(name: str, fn: Callable[[], object]) -> None:
+            try:
+                result = fn()
+                record[name] = {"ms": int((time.monotonic() - t0) * 1000), "result": str(result)[:80]}
+            except Exception as e:
+                record[name] = {"ms": int((time.monotonic() - t0) * 1000), "error": str(e)[:120]}
+            log.info("stop step %s: %s", name, record[name])
+
+        self._stopper.submit(timed, "release_desktop", self._release_desktop)
+        if sid:
+            self._stopper.submit(timed, "interrupt", lambda: self.oc.interrupt(sid))
+            self._stopper.submit(timed, "reject_permissions", lambda: self._reject_all(sid))
+            self._stopper.submit(timed, "cancel_inbox", lambda: self._cancel_inbox(sid))
+
+    def _reject_all(self, sid: str) -> int:
+        n = 0
+        for p in self.oc.permissions(sid):
+            self.oc.reply_permission(sid, p["id"], "reject", "Stopped by the person.")
+            n += 1
+        return n
+
+    def _cancel_inbox(self, sid: str) -> int:
+        n = 0
+        for item in self.oc.inbox(sid):
+            if (iid := item.get("id") or item.get("inboxID")):
+                self.oc.cancel_inbox(sid, iid)
+                n += 1
+        return n
+
+    # ------------------------------------------------------------------ approval -------
+    def answer_permission(self, allow: bool, injected: bool = False) -> None:
+        with self._lock:
+            p = self.permission
+            sid = self.session_id
+            if p is None or sid is None:
+                return
+            if allow and injected:
+                log.warning("refusing an injected approval")
+                return
+            self.permission = None
+            if self.phase is Phase.APPROVAL:
+                self.phase = Phase.WORKING
+        log.info("permission %s: %s", "allowed once" if allow else "denied", p.get("resources"))
+        self._stopper.submit(self._safe, "permission", lambda: self.oc.reply_permission(sid, p["id"], "once" if allow else "reject"))
+        self._refresh()
+
+    def _release_held_permissions(self) -> None:
+        if self._held_permissions and self.permission is None and self.phase is not Phase.STOPPED:
+            self.permission = self._held_permissions.pop(0)
+            self.phase = Phase.APPROVAL
+
+    # ------------------------------------------------------------------ events ---------
+    def on_event(self, ev: Event) -> None:
+        with self._lock:
+            sid = self.session_id
+        if ev.session_id is None or ev.session_id != sid:
+            return
+        kind = ev.type
+        d = ev.data
+        with self._lock:
+            self.events_seen.append(kind)
+            stopped = self.phase is Phase.STOPPED
+            if kind == "permission.asked":
+                if stopped:
+                    self._stopper.submit(self._safe, "permission", lambda: self.oc.reply_permission(sid, d["id"], "reject", "Stopped by the person."))
+                    return
+                # Hand the desktop back before asking, so the person can use mouse and keyboard.
+                self._stopper.submit(self._safe, "release", self._release_desktop)
+                if self.speaking or getattr(self, "_mode", Mode.FINAL) is Mode.PROVISIONAL or self.transcribing:
+                    self._held_permissions.append(d)  # shown once the request is final
+                    log.info("permission held until the request is final: %s", d.get("resources"))
+                elif self.permission is None:
+                    self.permission = d
+                    self.phase = Phase.APPROVAL
+                else:
+                    self._held_permissions.append(d)
+            elif kind == "permission.replied":
+                rid = d.get("requestID")
+                if self.permission and self.permission.get("id") == rid:
+                    self.permission = None
+                    if self.phase is Phase.APPROVAL:
+                        self.phase = Phase.WORKING
+                self._held_permissions = [p for p in self._held_permissions if p.get("id") != rid]
+                self._release_held_permissions()
+            elif stopped:
+                if kind in ("session.execution.interrupted", "session.execution.failed", "session.execution.succeeded"):
+                    log.info("run ended after stop: %s", kind)
+                return  # late events from a stopped run change nothing
+            elif kind == "session.execution.started":
+                if self.phase is not Phase.STARTING:
+                    self.phase = Phase.WORKING
+            elif kind == "session.tool.input.started":
+                name = str(d.get("name", ""))
+                self._tool_names[d.get("id", "")] = name
+                self.step = T("step") + ": " + _short_tool(name)
+            elif kind == "session.tool.called":
+                name = self._tool_names.get(d.get("id", ""), "")
+                self.step = T("step") + ": " + _describe_call(name, d.get("input") or {})
+                if self._pending_metrics is not None and not self._pending_metrics.first_tool:
+                    self._pending_metrics.first_tool = time.monotonic()
+                    report = self._pending_metrics.report()
+                    self.metrics.append(report)
+                    metrics_log.info(json.dumps(report, ensure_ascii=False))
+                    self._pending_metrics = None
+            elif kind == "session.text.delta":
+                self._text_parts.setdefault(d.get("assistantMessageID", ""), []).append(str(d.get("delta", "")))
+            elif kind == "session.text.ended":
+                text = str(d.get("text", "")).strip()
+                if text:
+                    self.answer = text
+            elif kind == "session.execution.succeeded":
+                self.phase = Phase.DONE
+                self.step = ""
+                self._stopper.submit(self._safe, "release", self._release_desktop)
+            elif kind in ("session.execution.failed", "session.step.failed"):
+                if kind == "session.execution.failed":
+                    self.phase = Phase.FAILED
+                    self._stopper.submit(self._safe, "release", self._release_desktop)
+                self.error = _error_text(d)
+            elif kind == "session.execution.interrupted":
+                if self.phase is not Phase.STARTING:
+                    self.phase = Phase.IDLE
+                self._stopper.submit(self._safe, "release", self._release_desktop)
+            else:
+                return
+        self._refresh()
+
+    def on_reconnect(self) -> None:
+        """The event stream came back; events are live-only, so re-read pending approvals."""
+        with self._lock:
+            sid = self.session_id
+        if not sid:
+            return
+        try:
+            for p in self.oc.permissions(sid):
+                self.on_event(Event("permission.asked", p))
+        except Exception as e:
+            log.warning("reconcile after reconnect failed: %s", e)
+
+    def close(self) -> None:
+        self._net.shutdown(wait=False, cancel_futures=True)
+        self._stt.shutdown(wait=False, cancel_futures=True)
+        self._stopper.shutdown(wait=True)
+
+
+def _short_tool(name: str) -> str:
+    return name.split("_", 1)[1] if name.startswith("windows_") else name
+
+
+def _describe_call(name: str, args: dict) -> str:
+    tool = _short_tool(name)
+    shown = []
+    for key in ("name", "text", "keys", "shortcut", "label", "loc", "url", "query", "mode", "path"):
+        if key in args and args[key] not in (None, ""):
+            value = args[key]
+            value = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+            shown.append(f"{value[:60]}")
+    return f"{tool} {' '.join(shown)}".strip()
+
+
+def _error_text(d: dict) -> str:
+    err = d.get("error")
+    if isinstance(err, dict):
+        return str(err.get("message") or err.get("data", {}).get("message") or err)[:200]
+    return str(err or d.get("message") or "")[:200]

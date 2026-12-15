@@ -1,0 +1,98 @@
+"""Pure rules: stop words, follow-ups, early start, local intents."""
+
+import pytest
+
+from owc_voice import localintent as li
+from owc_voice import textrules as tr
+
+
+@pytest.mark.parametrize(
+    "text, stop",
+    [
+        ("Stopp!", True),
+        ("stop", True),
+        ("Abbrechen.", True),
+        ("Stopp, bitte", True),
+        ("Halt, stopp!", True),
+        ("Stop the music", False),  # an instruction for the model, not a stop
+        ("Öffne den Stoppuhr-Rechner", False),
+        ("shop", False),
+        ("", False),
+    ],
+)
+def test_stop_command(text, stop):
+    assert tr.is_stop_command(text) is stop
+
+
+@pytest.mark.parametrize(
+    "text, delivery, sent",
+    [
+        ("Jetzt auf Englisch", tr.Delivery.STEER, "Jetzt auf Englisch"),
+        ("And now in German, please.", tr.Delivery.STEER, "And now in German, please."),
+        ("Danach öffne den Rechner", tr.Delivery.QUEUE, "Danach öffne den Rechner"),
+        ("After that open Excel", tr.Delivery.QUEUE, "After that open Excel"),
+        ("Nein, warte, öffne lieber Excel", tr.Delivery.INTERRUPT, "öffne lieber Excel"),
+        ("No wait", tr.Delivery.INTERRUPT, ""),
+    ],
+)
+def test_follow_up(text, delivery, sent):
+    f = tr.classify_follow_up(text)
+    assert (f.delivery, f.text) == (delivery, sent)
+
+
+@pytest.mark.parametrize(
+    "stable, early",
+    [
+        ("öffne edge", "öffne edge"),
+        ("bitte öffne den browser", "bitte öffne den browser"),
+        ("öffne", None),  # one word is not a request yet
+        ("lösche die datei", None),
+        ("öffne den ordner und lösche", None),  # consequential words never start early
+        ("send the email", None),
+    ],
+)
+def test_early_start(stable, early):
+    assert tr.early_start_text(stable) == early
+
+
+@pytest.mark.parametrize(
+    "text, kind, target",
+    [
+        ("öffne edge", "browser", ""),
+        ("Öffne Edge und such das Jira-Ticket über", "browser", ""),
+        ("öffne den editor und", "notepad", ""),
+        ("starte den Rechner", "calculator", ""),
+        ("Navigate to my Downloads folder", "folder", "Downloads"),
+        ("open the downloads folder and delete it", "folder", "Downloads"),  # only the reversible clause
+        ("delete the T3 token dummy file", None, None),
+        ("schreibe einen Gruß", None, None),
+    ],
+)
+def test_local_prefix(text, kind, target):
+    intent = li.parse_prefix(text)
+    assert (intent.kind, intent.target) == (kind, target) if kind else intent is None
+
+
+def test_fully_covered_uses_the_final_wording():
+    partial = li.parse_prefix("navigate to my downloads")
+    assert li.is_fully_covered("Navigate to my Downloads folder.", partial)
+    assert not li.is_fully_covered("Öffne Edge und such das Jira-Ticket über X", li.parse_prefix("öffne edge"))
+
+
+@pytest.mark.parametrize(
+    "text, topic",
+    [
+        ("Öffne Edge und such das Jira-Ticket über Speicherlecks im Parser.", "Speicherlecks im Parser"),
+        ("open edge and find the jira issue about memory leaks", "memory leaks"),
+        ("Öffne Edge und such das Jira Ticket zum Thema Login-Fehler und sag mir den Titel", "Login-Fehler"),
+        ("Öffne Edge", None),
+    ],
+)
+def test_jira_search(text, topic):
+    intent = li.parse_jira(text)
+    assert (intent.target if intent else None) == topic
+
+
+@pytest.mark.parametrize("text", ["", "Untertitel im Auftrag des ZDF", "Vielen Dank fürs Zuschauen!"])
+def test_noise(text):
+    assert tr.is_noise(text)

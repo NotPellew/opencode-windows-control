@@ -1,0 +1,239 @@
+"""Test scenarios: drive the real companion with WAV files instead of a voice.
+
+A scenario is a text file with one step per line (`#` starts a comment). Paths are
+relative to the scenario file. Steps:
+
+  wav PATH                 feed a WAV file through VAD and recognition (no speakers)
+  speak PATH               play a WAV file through the speakers into the real microphone
+  wait PHASE [SECONDS]     wait for idle|starting|working|approval|done|failed|stopped (| = any of)
+  wait-tool [SECONDS]      wait for the next tool call of the agent
+  sleep SECONDS
+  expect-answer TEXT|TEXT  the final answer contains one of these (case-insensitive)
+  expect-approval TEXT     the Allow/Deny text shown contains TEXT
+  approve                  stands in for the person's physical click on Allow (logged as such)
+  click BUTTON             a synthetic (injected) click on a pop-up button; Allow must ignore it
+  esc2                     two synthetic Esc presses (needs --accept-injected-esc)
+  stop                     the same stop the pop-up button triggers
+  check-released [SECS]    Windows-MCP no longer holds the desktop (state is not "ai")
+  check-no-tools SECONDS   no tool call starts during this many seconds
+  check-focus              the foreground window is not the pop-up
+  mute | unmute | off | on
+  instruction TEXT         add a session instruction (test setup, e.g. "use a new Notepad tab")
+  mark NAME                start a named timer; `elapsed NAME` records the time since
+"""
+
+from __future__ import annotations
+
+import ctypes
+import logging
+import shlex
+import time
+from ctypes import wintypes
+from pathlib import Path
+
+from .controller import Phase
+
+log = logging.getLogger(__name__)
+
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+
+
+class _MOUSEINPUT(ctypes.Structure):
+    _fields_ = [("dx", ctypes.c_long), ("dy", ctypes.c_long), ("mouseData", wintypes.DWORD),
+                ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class _KEYBDINPUT(ctypes.Structure):
+    _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD), ("dwFlags", wintypes.DWORD),
+                ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class _U(ctypes.Union):
+    _fields_ = [("mi", _MOUSEINPUT), ("ki", _KEYBDINPUT), ("pad", ctypes.c_byte * 32)]
+
+
+class _INPUT(ctypes.Structure):
+    _fields_ = [("type", wintypes.DWORD), ("u", _U)]
+
+
+user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(_INPUT), ctypes.c_int]
+user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+user32.GetForegroundWindow.restype = wintypes.HWND
+
+
+def _send(inputs: list[_INPUT]) -> None:
+    arr = (_INPUT * len(inputs))(*inputs)
+    user32.SendInput(len(inputs), arr, ctypes.sizeof(_INPUT))
+
+
+def click_at(x: int, y: int) -> None:
+    vw, vh = user32.GetSystemMetrics(78), user32.GetSystemMetrics(79)
+    vx, vy = user32.GetSystemMetrics(76), user32.GetSystemMetrics(77)
+    ax = int((x - vx) * 65535 / max(1, vw - 1))
+    ay = int((y - vy) * 65535 / max(1, vh - 1))
+    flags = 0x0001 | 0x8000 | 0x4000  # MOVE | ABSOLUTE | VIRTUALDESK
+    mk = lambda f: _INPUT(0, _U(mi=_MOUSEINPUT(ax, ay, 0, f, 0, 0)))  # noqa: E731
+    _send([mk(flags), mk(flags | 0x0002), mk(flags | 0x0004)])
+
+
+def press_esc() -> None:
+    mk = lambda up: _INPUT(1, _U(ki=_KEYBDINPUT(0x1B, 0, 0x2 if up else 0, 0, 0)))  # noqa: E731
+    _send([mk(False), mk(True)])
+
+
+def run_scenario(app, path: Path) -> dict:
+    c = app.controller
+    base = path.parent
+    steps: list[dict] = []
+    marks: dict[str, float] = {}
+    ok = True
+    result: dict = {"scenario": str(path.name), "steps": steps}
+    t_start = time.monotonic()
+    for lineno, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        line = raw.split("#", 1)[0].strip() if not raw.strip().startswith("instruction") else raw.strip()
+        if not line:
+            continue
+        cmd, *rest = shlex.split(line, posix=True)
+        t0 = time.monotonic()
+        entry: dict = {"line": lineno, "step": line, "at_s": round(t0 - t_start, 2)}
+        try:
+            passed, info = _step(app, c, cmd, rest, base, marks)
+        except Exception as e:
+            log.exception("scenario step failed")
+            passed, info = False, f"error: {e}"
+        entry.update(ok=passed, ms=int((time.monotonic() - t0) * 1000), info=info)
+        steps.append(entry)
+        log.info("scenario %s: %s -> %s %s", path.name, line, "ok" if passed else "FAILED", info)
+        if not passed:
+            ok = False
+            break
+    if c is not None and c.phase in (Phase.WORKING, Phase.STARTING, Phase.APPROVAL):
+        c.stop("scenario-end")
+        time.sleep(1.0)
+    result.update(ok=ok, metrics=c.metrics if c else [], stops=c.stop_log if c else [],
+                  injected_allow_ignored=app.overlay.injected_allow_ignored if app.overlay else None)
+    return result
+
+
+def _wait(pred, timeout: float, step: float = 0.05) -> bool:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if pred():
+            return True
+        time.sleep(step)
+    return pred()
+
+
+def _step(app, c, cmd: str, rest: list[str], base: Path, marks: dict) -> tuple[bool, str]:
+    from .audio import read_wav
+
+    if cmd == "wav":
+        marks["_run"] = c.run
+        audio = read_wav(base / rest[0])
+        if not c.mic_active():
+            # A closed microphone hears nothing: the audio is discarded, as a real mic would.
+            time.sleep(len(audio) / 16000)
+            return True, "discarded (microphone closed)"
+        app.feeder.play(audio)
+        return True, f"{len(audio) / 16000:.1f}s fed"
+    if cmd == "speak":
+        import sounddevice as sd
+
+        audio = read_wav(base / rest[0])
+        sd.play(audio * 0.6, 16000, blocking=True)
+        return True, f"{len(audio) / 16000:.1f}s played"
+    if cmd == "wait":
+        want = {Phase(p) for p in rest[0].split("|")}
+        timeout = float(rest[1]) if len(rest) > 1 else 120
+        terminal = {Phase.DONE, Phase.FAILED, Phase.IDLE}
+        # A finished phase counts only for a run that started after the last utterance.
+        fresh = lambda: c.phase not in terminal or c.run > marks.get("_run", -1)  # noqa: E731
+        hit = _wait(lambda: c.phase in want and fresh(), timeout)
+        return hit, f"phase={c.phase.value} run={c.run} answer={c.answer[:120]!r}"
+    if cmd == "wait-tool":
+        n = c.events_seen.count("session.tool.called")
+        timeout = float(rest[0]) if rest else 60
+        hit = _wait(lambda: c.events_seen.count("session.tool.called") > n, timeout)
+        return hit, f"tools={c.events_seen.count('session.tool.called')}"
+    if cmd == "sleep":
+        time.sleep(float(rest[0]))
+        return True, ""
+    if cmd == "expect-answer":
+        options = [o.lower() for o in " ".join(rest).split("|")]
+        text = (c.answer or "").lower()
+        return any(o in text for o in options), f"answer={c.answer[:160]!r}"
+    if cmd == "expect-approval":
+        want = " ".join(rest).lower()
+        hit = _wait(lambda: c.permission is not None, 90)
+        shown = c.view().permission
+        return hit and want in shown.lower(), f"shown={shown!r}"
+    if cmd == "approve":
+        if c.permission is None:
+            return False, "nothing to approve"
+        c.answer_permission(True, injected=False)
+        return True, "approved (stands in for the person's physical click)"
+    if cmd == "click":
+        rect = app.overlay.button_screen_rect(rest[0])
+        if rect is None:
+            return False, f"no button {rest[0]!r} on the pop-up"
+        before = user32.GetForegroundWindow()
+        click_at((rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2)
+        time.sleep(0.3)
+        after = user32.GetForegroundWindow()
+        return before == after, f"foreground unchanged={before == after}"
+    if cmd == "esc2":
+        press_esc()
+        time.sleep(0.1)
+        press_esc()
+        return True, ""
+    if cmd == "stop":
+        c.stop("scenario")
+        return True, ""
+    if cmd == "check-released":
+        timeout = float(rest[0]) if rest else 3
+        state = {}
+
+        def released() -> bool:
+            state.update(app.wm.status(timeout=2))
+            return state.get("state") != "ai"
+
+        hit = _wait(released, timeout, 0.2)
+        return hit, f"windows-mcp state={state.get('state')}"
+    if cmd == "check-no-tools":
+        n = c.events_seen.count("session.tool.called")
+        time.sleep(float(rest[0]))
+        m = c.events_seen.count("session.tool.called")
+        return m == n, f"tool calls during window: {m - n}"
+    if cmd == "check-focus":
+        fg = user32.GetForegroundWindow()
+        return fg != app.overlay.hwnd, f"foreground={fg}"
+    if cmd in ("mute", "unmute"):
+        c.set_muted(cmd == "mute")
+        return True, ""
+    if cmd in ("off", "on"):
+        c.set_listening(cmd == "on")
+        mic = app.mic
+        return True, f"mic open={mic.is_open if mic else 'wav-input'}"
+    if cmd == "instruction":
+        c.oc.add_instruction(c.session_id, "scenario", " ".join(rest))
+        return True, ""
+    if cmd == "screenshot":
+        import subprocess
+
+        out = Path(rest[0]) if Path(rest[0]).is_absolute() else app.data / "evidence" / rest[0]
+        out.parent.mkdir(parents=True, exist_ok=True)
+        ps = (
+            "Add-Type -AssemblyName System.Windows.Forms,System.Drawing;"
+            "$b=[System.Windows.Forms.SystemInformation]::VirtualScreen;"
+            "$i=New-Object System.Drawing.Bitmap $b.Width,$b.Height;"
+            "$g=[System.Drawing.Graphics]::FromImage($i);$g.CopyFromScreen($b.Left,$b.Top,0,0,$i.Size);"
+            f"$i.Save('{out}')"
+        )
+        subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, timeout=30)
+        return out.exists(), str(out)
+    if cmd == "mark":
+        marks[rest[0]] = time.monotonic()
+        return True, ""
+    if cmd == "elapsed":
+        return True, f"{int((time.monotonic() - marks[rest[0]]) * 1000)} ms"
+    return False, f"unknown step {cmd!r}"

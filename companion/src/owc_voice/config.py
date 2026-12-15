@@ -1,0 +1,71 @@
+"""Settings: defaults, overridden by `%APPDATA%\\owc-voice\\config.toml`, overridden by the
+command line."""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from dataclasses import dataclass, field, fields
+from pathlib import Path
+
+
+def appdata_dir() -> Path:
+    return Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming") / "owc-voice"
+
+
+def local_dir() -> Path:
+    return Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "owc-voice"
+
+
+@dataclass
+class Settings:
+    # Speech
+    language: str = "auto"  # auto | de | en
+    whisper_model: str = "small"  # faster-whisper model for the final text when the streaming one is unsure
+    whisper_threads: int = 0  # 0 = automatic
+    fast_final_confidence: float = 0.90  # use the streaming (Vosk) final at or above this word confidence
+    use_whisper: bool = True
+    remote_stt_url: str = ""  # opt-in OpenAI-compatible /v1/audio/transcriptions; audio leaves the machine
+    remote_stt_model: str = "whisper-1"
+    remote_stt_key_env: str = "OWC_REMOTE_STT_KEY"  # name of the environment variable holding the key
+    input_device: str = ""  # microphone name or index; empty = Windows default
+    early_start: bool = True  # start a reversible first step from a stable partial transcript
+    # Pop-up and keys
+    hotkey: str = "ctrl+alt+space"
+    start_listening: bool = True
+    ui_language: str = "auto"  # auto | de | en
+    # OpenCode
+    model: str = ""  # "provider/model"; empty = OpenCode's default model
+    agent: str = "desktop"
+    opencode_url: str = ""  # use an already running server instead of starting one (advanced)
+    plugin_path: str = ""  # desktop plugin entry; empty = the plugin in this repository
+    session_idle_minutes: float = 15.0  # start a new session after this much quiet
+    # Windows-MCP (the companion's own instance)
+    windows_mcp_consent_seconds: int = 0  # Windows-MCP's takeover countdown; the spoken request is the consent
+    windows_mcp_idle_seconds: float = 2.0  # how long the person must be idle before the AI may act again
+    windows_mcp_policy: str = "relaxed"
+    # Diagnostics
+    log_transcripts: bool = True
+    extra: dict = field(default_factory=dict)
+
+    @classmethod
+    def load(cls, path: Path | None = None) -> Settings:
+        s = cls()
+        p = path or appdata_dir() / "config.toml"
+        if p.exists():
+            data = tomllib.loads(p.read_text(encoding="utf-8"))
+            names = {f.name for f in fields(cls)}
+            for k, v in data.items():
+                if k in names:
+                    setattr(s, k, v)
+                else:
+                    s.extra[k] = v
+        return s
+
+    def model_ref(self) -> tuple[str, str] | None:
+        if not self.model:
+            return None
+        provider, _, model = self.model.partition("/")
+        if not model:
+            raise ValueError(f"model must look like provider/model, got {self.model!r}")
+        return provider, model

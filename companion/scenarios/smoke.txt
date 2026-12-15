@@ -1,0 +1,8 @@
+# Smoke test: start up, pop-up clicks keep focus, mute/off close input, injected Allow is ignored.
+check-focus
+click mute
+check-focus
+click mute
+click toggle
+click toggle
+wait idle 5

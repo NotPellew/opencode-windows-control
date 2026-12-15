@@ -1,0 +1,15 @@
+# Go/no-go: Notepad greeting, follow-up in English, interrupt a longer action.
+instruction In Notepad, type only into the empty tab named "Notiz …" that the voice companion opened. Never switch to, read or edit other Notepad tabs.
+mark req1
+wav ../tests/fixtures/de_gruss.wav
+wait done|failed 180
+elapsed req1
+check-released 5
+screenshot evidence/notepad-1.png
+mark req2
+wav ../tests/fixtures/de_englisch.wav
+wait done|failed 180
+elapsed req2
+check-released 5
+screenshot evidence/notepad-2.png
+check-focus
