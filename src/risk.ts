@@ -57,12 +57,26 @@ const RISKY_PATTERN = new RegExp(
   "iu",
 )
 
+// Controls whose names contain a risky word but only clear an input field or formatting.
+const HARMLESS_PHRASES =
+  /\b(eingabe löschen|formatierung löschen|suche löschen|suchfeld leeren|clear entry|clear formatting|clear search|clear all formatting)\b/giu
+
 export function riskyWord(text: string): string | undefined {
-  return RISKY_PATTERN.exec(text)?.[1]
+  return RISKY_PATTERN.exec(text.replace(HARMLESS_PHRASES, ""))?.[1]
+}
+
+// Windows where no click is hard to take back.
+const HARMLESS_WINDOW = /^(rechner|calculator)$/i
+
+function riskyElement(e: Element): boolean {
+  return !HARMLESS_WINDOW.test(e.window) && riskyWord(e.name) !== undefined
 }
 
 // Apps where pressing Enter usually sends a message, or Delete deletes one.
-const MESSAGING_WINDOW = /teams|outlook|slack|whatsapp|signal|telegram|discord|thunderbird|\bmail\b|e-mail|posteingang|inbox/i
+const MESSAGING_WINDOW = /teams|outlook|slack|whatsapp|signal|telegram|discord|thunderbird|\bmail\b|e-mail|posteingang|inbox|\bchat\b/i
+
+// Fields where Enter usually sends what was typed, in any app or web page.
+const MESSAGE_FIELD = /nachricht|message|compose|antwort|reply|\bchat\b|kommentar|comment/i
 
 // Windows where Delete deletes files: File Explorer and the desktop itself.
 const FILE_WINDOW = /datei-explorer|file explorer|program manager/i
@@ -132,7 +146,8 @@ export function normalizeShortcut(shortcut: string): string {
 //   ├── (812,64) button "Send"  [action: click] focused
 // Line breaks inside names are escaped, so every element is one line.
 const WINDOW_LINE = /^[│├└─\s]*window "(.*)"\s*$/
-const ELEMENT_LINE = /^[│├└─\s]*(?:\[#(\d+)\] )?\((-?\d+),(-?\d+)\) (\S+) "(.*)"  \[action: \w+\](.*)$/
+// Control types are localized and may have spaces ("list item", "menu item").
+const ELEMENT_LINE = /^[│├└─\s]*(?:\[#(\d+)\] )?\((-?\d+),(-?\d+)\) ([^"]+?) "(.*)"  \[action: \w+\](.*)$/
 
 // Windows-MCP returns the Snapshot as a list of text blocks, which reaches OpenCode
 // as JSON text (`["\n    Cursor Position: ..."]`) or already decoded.
@@ -274,11 +289,11 @@ function target(loc: unknown, label: unknown, screen: Screen): Target {
 function clickRisk(t: Target, screen: Screen, verb: string): string | undefined {
   switch (t.kind) {
     case "element":
-      return riskyWord(t.element.name) ? `${verb} ${describe(t.element)}` : undefined
+      return riskyElement(t.element) ? `${verb} ${describe(t.element)}` : undefined
     case "point": {
       if (screen.elements.length === 0) return `${verb} at (${t.loc[0]},${t.loc[1]}) without a Snapshot to tell what is there`
       const near = screen.elements
-        .filter((e) => riskyWord(e.name) && Math.hypot(e.x - t.loc[0], e.y - t.loc[1]) <= NEAR)
+        .filter((e) => riskyElement(e) && Math.hypot(e.x - t.loc[0], e.y - t.loc[1]) <= NEAR)
         .sort((a, b) => Math.hypot(a.x - t.loc[0], a.y - t.loc[1]) - Math.hypot(b.x - t.loc[0], b.y - t.loc[1]))[0]
       return near ? `${verb} at (${t.loc[0]},${t.loc[1]}), next to ${describe(near)}` : undefined
     }
@@ -289,8 +304,13 @@ function clickRisk(t: Target, screen: Screen, verb: string): string | undefined 
   }
 }
 
+// Files and other items in a list; not the selected view button, tab or folder in the tree.
+const LIST_ITEM = /^(list ?item|listenobjekt|listenelement)$/i
+
 function selection(screen: Screen, window: string): string {
-  const names = screen.elements.filter((e) => e.selected && e.window === window).map((e) => `"${e.name}"`)
+  const names = screen.elements
+    .filter((e) => e.selected && e.window === window && LIST_ITEM.test(e.type))
+    .map((e) => `"${e.name}"`)
   return names.length > 0 ? `; selected: ${names.join(", ")}` : ""
 }
 
@@ -319,8 +339,8 @@ function enters(input: Record<string, unknown>): boolean {
 }
 
 // Tools that never change anything hard to take back: they wait, read, scroll, show a
-// notification or fetch a web page.
-const HARMLESS_TOOLS = new Set(["wait", "waitfor", "displayinventory", "controlstatus", "scroll", "scrape", "notification"])
+// notification, fetch a web page, or open a window from the plugin's allow-list (open.ts).
+const HARMLESS_TOOLS = new Set(["wait", "waitfor", "displayinventory", "controlstatus", "scroll", "scrape", "notification", "open"])
 
 /**
  * `tool` is the Windows-MCP tool name without the server prefix (`Click`, `Type`, ...).
@@ -405,6 +425,7 @@ export function assess(tool: string, input: Record<string, unknown>, screen: Scr
       const where = t.kind === "element" ? ` into ${describe(t.element)}` : into ? ` into "${into}"` : ""
       if (riskyWord(text)) return risky(`Type "${text}" and press Enter${where}`)
       if (MESSAGING_WINDOW.test(into)) return risky(`Type "${text}" and press Enter${where} (may send it)`)
+      if (t.kind === "element" && MESSAGE_FIELD.test(t.element.name)) return risky(`Type "${text}" and press Enter${where} (may send it)`)
       return SAFE
     }
     case "multiedit":

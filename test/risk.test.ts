@@ -24,7 +24,9 @@ UI Tree:
 desktop
 ├── window "Downloads – Datei-Explorer"
 │   ├── [#30] (640,300) listenelement "bericht.txt"  [action: click]
-│   ├── [#29] (640,330) listenelement "dummy-token.txt"  [action: click]  [selected]
+│   ├── [#29] (640,330) listenobjekt "dummy-token.txt"  [action: click]  [focused]  [selected]
+│   ├── [#31] (1858,994) optionsfeld "Details"  [action: click]  [selected]
+│   ├── [#32] (93,199) strukturelement "Start"  [action: click]  [selected]
 │   ├── [#28] (420,152) schaltfläche "Löschen"  [action: click]
 │   ├── menüleiste "Systemmenü"
 │   │   └── [#27] (103,103) menüelement "Systemmenü"  [action: click]
@@ -49,23 +51,32 @@ window "Posteingang - max@example.com - Outlook"
 ├── (300,200) edit "An"  [action: type] focused
 └── (40,500) button "Postfach"  [action: click]
 
-window "Rechner"
+window "Dateien"
 ├── (1500,700) button "Gleich"  [action: click]
 └── (1400,700) button "Löschen"  [action: click]`
 
 const screen = parseSnapshot(SNAPSHOT_09)
 const old = parseSnapshot(SNAPSHOT_08)
 const notepadFocused = { ...screen, focused: "Unbenannt – Notepad" }
+// A web chat in Edge, from a live run where Enter sent a message unasked.
+const webChat = parseSnapshot(`window "Max Müller | Chat - [InPrivate] – Microsoft​ Edge"
+│   ├── [#46] (1101,626) bearbeiten "Nachricht an Max Müller"  [action: type]  [focused]
+│   └── [#47] (1300,626) schaltfläche "Senden"  [action: click]`)
+const webForm = parseSnapshot(`window "Suche - Microsoft Edge"
+│   └── [#3] (700,100) bearbeiten "Nachricht an Max Müller"  [action: type]`)
+const calculator = parseSnapshot(`window "Rechner"
+├── (1400,700) button "Löschen"  [action: click]
+└── (1300,700) button "Eingabe löschen"  [action: click]`)
 const chatFocused = { ...screen, focused: "Posteingang – Outlook" }
 
 describe("parseSnapshot", () => {
   test("reads every element of the 0.9 tree with its window, centre, type, name and label", () => {
-    expect(screen.elements).toHaveLength(13)
+    expect(screen.elements).toHaveLength(15)
     expect(screen.elements[1]).toEqual({
       window: "Downloads – Datei-Explorer",
       x: 640,
       y: 330,
-      type: "listenelement",
+      type: "listenobjekt",
       name: "dummy-token.txt",
       label: 29,
       selected: true,
@@ -86,6 +97,16 @@ describe("parseSnapshot", () => {
     expect(parseSnapshot([SNAPSHOT_09])).toEqual(screen)
   })
 
+  test("reads English control types, which have spaces", () => {
+    const english = parseSnapshot(`window "Downloads - File Explorer"
+│   ├── [#7] (601,256) list item "report.txt"  [action: click]  [selected]
+│   └── [#8] (40,90) menu item "Delete"  [action: click]`)
+    expect(english.elements.map((e) => [e.type, e.name, e.label])).toEqual([
+      ["list item", "report.txt", 7],
+      ["menu item", "Delete", 8],
+    ])
+  })
+
   test("still reads the older flat list", () => {
     expect(old.elements).toHaveLength(5)
     expect(old.elements[0]).toEqual({
@@ -96,7 +117,7 @@ describe("parseSnapshot", () => {
       name: "Senden",
       selected: false,
     })
-    expect(old.elements[4]?.window).toBe("Rechner")
+    expect(old.elements[4]?.window).toBe("Dateien")
   })
 })
 
@@ -114,6 +135,9 @@ describe("assess", () => {
     ["a label the Snapshot does not show asks", "Click", { label: 99 }, screen, true],
     ["a bare index is not trusted across windows", "Click", { label: 0 }, old, true],
     ["older flat list: German delete button asks", "Click", { loc: [1400, 700] }, old, true],
+    ["Calculator's Löschen button runs", "Click", { loc: [1400, 700] }, calculator, false],
+    ["Calculator's Eingabe löschen runs", "Click", { loc: [1300, 700] }, calculator, false],
+    ["Notepad's Formatierung löschen runs", "Click", { label: 8 }, screen, false],
     // Clicks where no element is listed.
     ["an empty spot far from risky elements runs", "Click", { loc: [5, 5] }, screen, false],
     ["an unlisted spot next to a send button asks", "Click", { loc: [850, 64] }, screen, true],
@@ -129,6 +153,8 @@ describe("assess", () => {
     ["a newline in a mail app asks", "Type", { loc: [300, 200], text: "hallo\n" }, screen, true],
     ["Enter in a search box runs", "Type", { loc: [800, 472], text: "kalender", press_enter: "true" }, screen, false],
     ["Enter into the focused chat window asks", "Type", { text: "hallo", press_enter: true }, chatFocused, true],
+    ["Enter in a web chat's message box asks", "Type", { label: 46, text: "Hallo Max", press_enter: true }, webChat, true],
+    ["Enter in a message field asks in any window", "Type", { label: 3, text: "Hallo Max", press_enter: true }, webForm, true],
     ["risky words with Enter ask anywhere", "Type", { loc: [5, 5], text: "delete all", press_enter: true }, screen, true],
     ["typing into several fields runs", "MultiEdit", { locs: [[300, 200, "max"]] }, screen, false],
     // Shortcuts.
@@ -165,6 +191,7 @@ describe("assess", () => {
     ["waiting runs", "WaitFor", { condition: "window", window_name: "Editor" }, screen, false],
     ["releasing control runs", "ControlStatus", { release: true }, screen, false],
     ["a tool these rules do not know asks", "Teleport", {}, screen, true],
+    ["the plugin's Open runs; it refuses anything off its list itself", "Open", { target: "shell:Downloads" }, screen, false],
   ]
   for (const [name, tool, input, on, expected] of cases) {
     test(name, () => expect(assess(tool, input, on).risky).toBe(expected))

@@ -3,10 +3,12 @@
 //
 // V2 reads `id` and `setup` from the default export, so the plugin needs no
 // package import and runs from a plain directory.
-import { readFileSync } from "node:fs"
+import { appendFileSync, existsSync, readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { assess, dependsOnScreen, NO_SCREEN, parseSnapshot, type Screen } from "./risk.ts"
 import { gate, parseCompanionState, type CompanionState } from "./gate.ts"
+import { compactView, openedWindow, windowList } from "./view.ts"
+import { planOpen } from "./open.ts"
 import { DESKTOP_PROMPT } from "./prompt.ts"
 
 interface Options {
@@ -32,15 +34,27 @@ interface Options {
   anyPlatform?: boolean
   /** Most model steps per request before the agent must stop and summarize. */
   steps?: number
+  /**
+   * Show the model a short Snapshot (the focused window's elements and the other
+   * windows' names) and the screen after every action. Default true.
+   */
+  compact?: boolean
+  /**
+   * Offer the desktop tools through OpenCode Code Mode (one program chains several
+   * calls) instead of as direct tools. Every call inside still passes the same checks.
+   */
+  codemode?: boolean
 }
 
 // The permission action that risky desktop calls are checked against.
 const RISKY_ACTION = "desktop_confirm"
 
 // Windows-MCP tools the desktop agent does not need for screen work. Fewer tools
-// make a shorter tool list for small models; PowerShell and FileSystem stay so the
-// person can still ask for them, behind a confirmation.
-export const DEFAULT_EXCLUDED_TOOLS = "Registry,Process,Notification,DisplayInventory,MultiEdit,Scrape"
+// make a shorter tool list. Without PowerShell and FileSystem the agent finds files
+// on screen, so the person's first confirmation is for the real action (deleting
+// the file) rather than for a read-only listing. Set WINDOWS_MCP_EXCLUDE_TOOLS in
+// `environment` to bring them back.
+export const DEFAULT_EXCLUDED_TOOLS = "Registry,Process,Notification,DisplayInventory,MultiEdit,Scrape,PowerShell,FileSystem"
 
 // Windows-MCP 0.9 needs about 4 seconds to start; OpenCode waits 2 seconds for MCP
 // servers before the first request goes out without their tools. The first prompt
@@ -51,8 +65,38 @@ const STARTUP_WAIT_MS = 30_000
 // (its tools/control_policy.py): only these can leave the desktop owned by the AI.
 const CONTROLLING = new Set(["Click", "Type", "Scroll", "Move", "Shortcut", "MultiSelect", "MultiEdit", "App", "PowerShell", "Notification", "Process", "Clipboard"])
 
+// Actions whose result gets the screen after them, so the model needs no Snapshot call.
+const ACTIONS = new Set(["Click", "Type", "Scroll", "Move", "Shortcut", "MultiSelect", "App"])
+
+// How long the screen gets to settle after an action before the plugin looks.
+const SETTLE_MS = 300
+
+/** `result` with its text replaced by `text`; pictures stay. */
+function withText(result: any, text: string, append: boolean): any {
+  const content: any[] = Array.isArray(result?.content) ? result.content : []
+  const media = content.filter((part) => part?.type !== "text")
+  const before = append ? textOf(result) : ""
+  const joined = before ? `${before}\n\n${text}` : text
+  return { ...result, output: joined, content: [{ type: "text", text: joined }, ...media] }
+}
+
 // Tools that do not change the screen, so a Snapshot taken before them is still current.
 const KEEPS_SCREEN = new Set(["Snapshot", "Screenshot", "Wait", "WaitFor", "DisplayInventory", "ControlStatus", "Scrape", "FileSystem", "Registry"])
+
+function edgePath(): string {
+  const candidates = [process.env["ProgramFiles(x86)"], process.env.ProgramFiles]
+    .filter((dir): dir is string => dir !== undefined)
+    .map((dir) => join(dir, "Microsoft", "Edge", "Application", "msedge.exe"))
+  return candidates.find((path) => existsSync(path)) ?? "msedge.exe"
+}
+
+const isFolder = (path: string) => {
+  try {
+    return statSync(path).isDirectory()
+  } catch {
+    return false
+  }
+}
 
 function defaultCommand(): string[] {
   // `uv tool install windows-mcp` puts windows-mcp.exe on PATH and starts in about
@@ -84,6 +128,8 @@ function snapshotOf(result: unknown): unknown {
 
 /** The voice companion's state file, read on every desktop call; it is tiny. */
 export function companionStatePath(): string | undefined {
+  // OWC_STATE_FILE points tests at their own file instead of the companion's.
+  if (process.env.OWC_STATE_FILE) return process.env.OWC_STATE_FILE
   const base = process.env.LOCALAPPDATA
   return base ? join(base, "opencode-windows-control", "state.json") : undefined
 }
@@ -95,6 +141,15 @@ function readCompanionState(path: string | undefined): CompanionState | undefine
   } catch {
     return undefined // No companion running.
   }
+}
+
+/** Opt-in local debug log (OWC_PLUGIN_LOG=<file>): what the plugin did, never sent anywhere. */
+function debug(entry: Record<string, unknown>): void {
+  const file = process.env.OWC_PLUGIN_LOG
+  if (!file) return
+  try {
+    appendFileSync(file, JSON.stringify({ time: new Date().toISOString(), ...entry }) + "\n")
+  } catch {}
 }
 
 /** Per-session desktop state the confirmation rules and control release need. */
@@ -128,7 +183,7 @@ export default {
       // call ("the initialize handshake is not accepted"); the plain handshake works
       // with every Windows-MCP version.
       if (options.url !== undefined) {
-        editor.set(server, { type: "remote", url: options.url, headers: options.headers ?? {}, oauth: false, codemode: false, protocol: "legacy" })
+        editor.set(server, { type: "remote", url: options.url, headers: options.headers ?? {}, oauth: false, codemode: options.codemode === true, protocol: "legacy" })
         return
       }
       editor.set(server, {
@@ -139,7 +194,7 @@ export default {
           WINDOWS_MCP_EXCLUDE_TOOLS: DEFAULT_EXCLUDED_TOOLS,
           ...options.environment,
         },
-        codemode: false,
+        codemode: options.codemode === true,
         protocol: "legacy",
         timeout: { startup: 60_000 },
       })
@@ -161,15 +216,18 @@ export default {
         a.steps = options.steps ?? 60
         a.permissions = [
           ...a.permissions,
-          // The desktop agent works through the screen, not the code base.
-          { action: "edit", resource: "*", effect: "ask" },
-          { action: "shell", resource: "*", effect: "ask" },
+          // The desktop agent works through the screen only. Denied tools are left
+          // out of its tool list, which also keeps every request short.
+          { action: "*", resource: "*", effect: "deny" },
+          { action: `${server}_*`, resource: "*", effect: "allow" },
+          ...(options.codemode === true ? [{ action: "execute", resource: "*", effect: "allow" }] : []),
           { action: RISKY_ACTION, resource: "*", effect: "ask" },
         ]
       })
     })
 
     const statePath = companionStatePath()
+    const compact = options.compact !== false
     const sessions = new Map<string, SessionState>()
     const state = (sessionID: string, agent: string, messageID: string): SessionState => {
       let s = sessions.get(sessionID)
@@ -201,15 +259,81 @@ export default {
 
     // Hands the desktop back to the person: Windows-MCP keeps AI control, and swallows
     // the person's keyboard and mouse, until it is released or taken over.
-    const release = async (sessionID: string) => {
+    const release = async (sessionID: string, why: string) => {
       const s = sessions.get(sessionID)
       if (!s?.holds) return
       s.holds = false
       try {
-        await call("ControlStatus", { release: true }, sessionID, s)
-      } catch {
+        const result = await call("ControlStatus", { release: true }, sessionID, s)
+        debug({ event: "release", sessionID, why, state: (result?.output as { state?: unknown } | undefined)?.state ?? textOf(result).slice(0, 200) })
+      } catch (error) {
         // The server is gone or restarting; it holds no control then.
+        debug({ event: "release-failed", sessionID, why, error: String(error).slice(0, 200) })
       }
+    }
+
+    // windows_Open: opens allow-listed targets directly, then shows the new window.
+    if (compact) {
+      const edge = edgePath()
+      await ctx.tool.transform((editor: any) => {
+        editor.add({
+          name: "Open",
+          options: { namespace: server, codemode: false },
+          description:
+            "Open fast, without waiting: a web address (in Edge; inprivate: true for an InPrivate window), an ms-settings: page, shell:Downloads and other shell: folders, an existing folder path, or Notepad/Editor, Calculator/Rechner, Explorer, Paint, Edge, Settings. Returns the screen afterwards. For other programs use App.",
+          input: {
+            type: "object",
+            properties: {
+              target: { type: "string", description: "URL, ms-settings: page, shell: folder, folder path or app name" },
+              inprivate: { type: "boolean", description: "Open a web address in an Edge InPrivate window" },
+            },
+            required: ["target"],
+          },
+          execute: async (input: { target: string; inprivate?: boolean }, context: any) => {
+            const plan = planOpen(String(input.target ?? ""), input.inprivate === true, edge, isFolder)
+            if (!plan.ok) throw new Error(plan.reason)
+            const s = state(context.sessionID, context.agent, context.messageID)
+            const look = async () => {
+              const raw = snapshotOf(await call("Snapshot", { use_vision: false }, context.sessionID, s))
+              const screen = parseSnapshot(raw)
+              if (screen.elements.length > 0) {
+                s.screen = screen
+                s.stale = false
+              }
+              return { raw, screen }
+            }
+            const before = windowList((await look()).raw)
+            Bun.spawn([plan.program, ...plan.args], { stdio: ["ignore", "ignore", "ignore"] }).unref()
+            // Find the new window, then let Windows-MCP bring it to the front: a program
+            // started from a background process opens behind the focused window.
+            let view = ""
+            const deadline = Date.now() + 8_000
+            while (Date.now() < deadline) {
+              await new Promise((resolve) => setTimeout(resolve, 300))
+              const { raw, screen } = await look()
+              view = compactView(raw)
+              const opened = openedWindow(before, windowList(raw))
+              if (!opened) continue
+              if (screen.focused !== opened.name) {
+                s.holds = true
+                const switched = await call("App", { mode: "switch", name: opened.name }, context.sessionID, s).then(
+                  () => true,
+                  () => false,
+                )
+                // Store apps such as Calculator refuse that; their taskbar button works.
+                const button = switched
+                  ? undefined
+                  : screen.elements.find((e) => e.window === "Taskleiste" || e.window === "Taskbar" ? e.name.startsWith(opened.name) : false)
+                if (button) await call("Click", { loc: [button.x, button.y] }, context.sessionID, s).catch(() => {})
+                view = compactView((await look()).raw)
+              }
+              break
+            }
+            const text = `Opened ${plan.what}.${view ? `\n\nScreen now:\n${view}` : ""}`
+            return { content: [{ type: "text", text }] }
+          },
+        })
+      })
     }
 
     // The first prompt after start waits for Windows-MCP, so the model gets its tools.
@@ -227,30 +351,55 @@ export default {
       ready = true
     })
 
+    // Free models answer a burst of requests with a short "free usage limit" (429)
+    // and a retry time of seconds; a desktop task then died mid-way. Retry a few times.
+    await ctx.session.hook("retry", (event: any) => {
+      if (event.agent !== agentID) return
+      const retryAfter = event.error?.retryAfterMs
+      if (event.error?.type !== "provider.free-limit" || typeof retryAfter !== "number" || retryAfter > 60_000) return
+      if (event.attempt <= 3) event.decision = { retry: true, delay: Math.max(retryAfter, 5_000) * event.attempt }
+    })
+
     // Release after every run, however it ends.
     void (async () => {
       const types = ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"]
       for await (const event of ctx.event.subscribe({ types })) {
         const sessionID = event?.data?.sessionID
-        if (typeof sessionID === "string" && types.includes(event.type)) await release(sessionID)
+        if (typeof sessionID === "string" && types.includes(event.type)) await release(sessionID, event.type)
       }
     })().catch(() => {})
 
-    await ctx.tool.hook("execute.after", (event: any) => {
+    await ctx.tool.hook("execute.after", async (event: any) => {
       if (!event.tool.startsWith(prefix)) return
       const tool = event.tool.slice(prefix.length)
       const s = state(event.sessionID, event.agent, event.messageID)
       if (CONTROLLING.has(tool)) s.holds = true
       if (tool === "ControlStatus" && (event.input as { release?: unknown } | undefined)?.release === true) s.holds = false
       if (tool === "Snapshot" && event.status === "completed") {
-        const screen = parseSnapshot(snapshotOf(event.result))
+        const raw = snapshotOf(event.result)
+        const screen = parseSnapshot(raw)
         if (screen.elements.length > 0) {
           s.screen = screen
           s.stale = false
         }
+        if (compact) event.result = withText(event.result, compactView(raw), false)
         return
       }
       if (!KEEPS_SCREEN.has(tool)) s.stale = true
+      if (!compact || event.status !== "completed" || !ACTIONS.has(tool)) return
+      if (readCompanionState(statePath)?.mode === "stopped") return
+      try {
+        await new Promise((resolve) => setTimeout(resolve, SETTLE_MS))
+        const raw = snapshotOf(await call("Snapshot", { use_vision: false }, event.sessionID, s))
+        const screen = parseSnapshot(raw)
+        if (screen.elements.length > 0) {
+          s.screen = screen
+          s.stale = false
+        }
+        event.result = withText(event.result, `Screen after this action:\n${compactView(raw)}`, true)
+      } catch {
+        // The model can still call Snapshot itself.
+      }
     })
 
     await ctx.tool.hook("execute.before", async (event: any) => {
@@ -273,7 +422,8 @@ export default {
       const decision = gate(readCompanionState(statePath), event.sessionID, assess(tool, input, s.screen))
       if (decision.kind === "run") return
       // The person must be able to answer, or has stopped: give the desktop back.
-      await release(event.sessionID)
+      await release(event.sessionID, decision.kind === "ask" ? "before-confirmation" : "refused")
+      debug({ event: "gate", sessionID: event.sessionID, tool, decision })
       // Throwing fails this call before it runs; the model reads the reason.
       if (decision.kind === "refuse") throw new Error(decision.reason)
       // Resolves when the person allows; a refusal rejects with a Tool.Error that
@@ -289,7 +439,7 @@ export default {
     })
 
     return async () => {
-      await Promise.all([...sessions.keys()].map(release))
+      await Promise.all([...sessions.keys()].map((id) => release(id, "plugin-stop")))
     }
   },
 }
