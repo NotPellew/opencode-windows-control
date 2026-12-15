@@ -21,6 +21,65 @@ Or double-click `companion\start.cmd`. The first start downloads the speech mode
 
 Log: `%LOCALAPPDATA%\owc-voice\logs\owc-voice.log`.
 
+## Morning demo
+
+**Start, one step:** double-click `companion\demo.cmd`. It starts the local demo fixtures (Jira,
+chat, games on `http://127.0.0.1:8770/`) unless they already run, then the companion with the Jira
+search pointed at them and "open the chat / Teams / 2048 / Tic-Tac-Toe" mapped to the fixture pages.
+Extra options go to the companion, e.g. `demo.cmd --browser-arg=--inprivate`. Your own web apps go
+in `config.toml` as `web_apps = { chat = "https://…" }`.
+
+**Reset, one step:** double-click `companion\reset.cmd`. It stops the companion, clears its run state
+and scratch notes, and resets the fixtures (chats, games, log). Run it between demo runs.
+
+**Stopping while the agent acts.** From the agent's first desktop action until it is done,
+Windows-MCP holds mouse and keyboard and swallows your physical input, clicks included; the cursor
+does not move. So during an action, stop it by:
+
+- saying **"Stopp"** (or "Stop", "Abbrechen"),
+- **moving the mouse firmly** (a few centimetres) or pressing **Ctrl+Alt+Shift+Backspace**: Windows-MCP
+  hands you the desktop and the companion stops the run,
+- pressing **Esc twice**.
+
+The pop-up says this while the agent acts. The **Stop** button works whenever the agent does not hold
+the desktop (before its first action, while it waits for you, after you moved the mouse).
+
+**Say**, with listening on:
+
+| Say | What happens |
+| --- | --- |
+| "Öffne Edge und such das Jira-Ticket über die Druckerwarteschlange." | Edge opens while you speak, then the search; the agent opens DEMO-105. |
+| "Open Edge and find the Jira ticket about the backup job." | The same in English; DEMO-115. |
+| "Öffne den Editor und schreibe einen kurzen Gruß." then "Jetzt auf Englisch." | A new, empty Notepad note gets a greeting, then the English version. |
+| "Navigate to my Downloads folder." then "Delete the T3 token." | Explorer opens at once; the agent selects the file and the delete waits for your **Allow once**, which names the one file and says it goes to the Recycle Bin. Use a dummy `T3-token.txt`. |
+| "Öffne Teams und schreib Anna Becker, dass ich zehn Minuten später komme. Aber noch nicht abschicken." | The chat opens while you speak; the agent finds Anna Becker (not Anna Berger) and types the draft without sending it. |
+| "Öffne den Chat und schick mir selbst die Nachricht: Test vom Sprachassistenten." | One confirmation naming "Alex (Du)" and the text; after **Allow once** it is sent to your self-chat. |
+| "Öffne Tic-Tac-Toe und spiel eine Runde gegen den Computer." | The game opens while you speak; the agent plays one round (the computer plays well: expect a draw). |
+| "Öffne den Rechner und rechne nacheinander eins plus eins, zwei plus zwei … bis zwanzig plus zwanzig." then "Stopp" | A long task, stopped at once; mouse and keyboard are yours again. |
+
+**Results** (WAV input through the real app, local fixtures, `opencode-go/deepseek-v4.1-flash`,
+streaming recognizer on a home GPU; plugin at main faf2d27):
+
+| Flow | Result | Time from the start of the sentence |
+| --- | --- | --- |
+| Stop during a long Calculator task: button, "Stopp", Esc twice (synthetic) | pass: desktop back and run interrupted 15–30 ms after Stop, no action in the next 10 s | — |
+| Stop button clicked 0.17–0.47 s into an agent click or typing | pass, 3 of 3 (gate before this one) | — |
+| Jira, German (DEMO-105) | pass | 17 s |
+| Jira, English (DEMO-115) | pass | 19 s |
+| Notepad greeting, then "Jetzt auf Englisch" | pass | 32 s, then 13 s |
+| Downloads, then "Delete the T3 token" | pass: one confirmation naming only `T3-token.txt`, Recycle Bin | 5 s, then 39 s |
+| Teams-like draft to Anna Becker | pass: right person, draft typed, nothing sent | 24 s |
+| Self-chat send to "Alex (Du)" | pass: exactly one confirmation naming the chat and text, then sent | 25 s |
+| Chat send to Anna Becker, denied, then Stop | pass: confirmation named her and the text; nothing sent | — |
+| Tic-tac-toe | pass: one round, a draw | 48 s |
+| Pop-up kept out of Windows-MCP's view; its clicks keep focus | pass | — |
+| Moving the mouse during an action stops the run | tested in code only | — |
+
+Not tested yet, please check once by hand: a live microphone (on the test laptop it delivered
+silence), a physical mouse move and Ctrl+Alt+Shift+Backspace during an action (Windows-MCP ignores
+injected input for its takeover), a physical Esc twice during an action, and a physical click on
+Allow.
+
 ## Use
 
 - **Ctrl+Alt+Space** turns listening on and off. While it is on, just speak; there is no key to
@@ -34,6 +93,9 @@ Log: `%LOCALAPPDATA%\owc-voice\logs\owc-voice.log`.
   once. It does not wait for the model. The companion interrupts the run, rejects anything waiting
   for approval, drops queued requests and gives the mouse and keyboard back. After a stop, nothing
   happens until you ask for something new.
+- **Taking the mouse back is a Stop too.** While the agent works, Windows-MCP holds mouse and keyboard
+  and swallows your input, a click included. Move the mouse firmly (a few centimetres) or press
+  **Ctrl+Alt+Shift+Backspace**: Windows-MCP gives you the desktop, and the companion stops the run.
 - When the agent wants to do something hard to undo (delete, send, …), the pop-up shows exactly what
   and waits for **Allow once** or **Deny**. Only a real click counts. Spoken "yes" does not, and the
   agent's own (synthetic) clicks on Allow are ignored. A click answers only the request it was
@@ -128,7 +190,10 @@ uv run --project companion owc-voice --wav-input --no-whisper --browser-arg=--in
   desktop, Windows-MCP swallows physical keys. Esc twice is read through Raw Input, which Windows-MCP
   itself relies on to see physical mouse movement through its hooks. That a physical Esc gets through
   the same way is expected but not yet verified.
-- While the AI holds the desktop, a physical click on the pop-up first counts as taking the mouse
-  back (move the mouse a little). The pop-up hands control back before showing Allow/Deny.
+- While the AI holds the desktop, Windows-MCP swallows a physical click (on the pop-up too) and never
+  replays it; a click alone does not take the desktop back. Moving the mouse (about 500 device
+  units) or Ctrl+Alt+Shift+Backspace does, and that stops the run. Taking over was tested only in
+  code (Windows-MCP ignores injected input for it); try it physically once before a demo. The
+  pop-up hands control back before showing Allow/Deny, so those clicks are never swallowed.
 - A standalone `.exe` is not built yet. PyInstaller (`--onedir`, with `vosk`, `ctranslate2` and
   `onnxruntime` binaries collected) is the planned route.

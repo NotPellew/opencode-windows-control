@@ -162,6 +162,7 @@ class Controller:
         self._pending_metrics: Metrics | None = None
         self.metrics: list[dict] = []
         self.events_seen: list[str] = []
+        self.tool_calls: list[str] = []  # names, in order (for tests and logs)
         self.stop_log: list[dict] = []
 
     # ------------------------------------------------------------------ view -----------
@@ -205,6 +206,8 @@ class Controller:
                 mic=mic, mic_color=mic_color, agent=agent, agent_color=color, heard=self.heard,
                 heard_provisional=self.heard_provisional, detail=detail,
                 permission=self._permission_text(self.permission) if self.permission else "",
+                # While the agent acts, Windows-MCP swallows physical clicks: say how to stop.
+                hint=T("stop_hint") if self.phase in (Phase.STARTING, Phase.WORKING) else "",
                 buttons=tuple(buttons),
             )
 
@@ -218,8 +221,9 @@ class Controller:
     def _permission_text(p: dict) -> str:
         resources = p.get("resources") or []
         action = p.get("action", "")
-        label = T("confirm_desktop") if action == "desktop_confirm" else action
-        return f"{label}: " + "; ".join(resources) if resources else label
+        if action == "desktop_confirm" and resources:
+            return "; ".join(resources)  # the plugin's summary, verbatim
+        return f"{action}: " + "; ".join(resources) if resources else action
 
     # ------------------------------------------------------------------ microphone -----
     def set_listening(self, on: bool) -> None:
@@ -257,6 +261,10 @@ class Controller:
         log.info("microphone %s", "on" if want else "off")
         self._refresh()
 
+    def run_active(self) -> bool:
+        with self._lock:
+            return self.phase in (Phase.STARTING, Phase.WORKING, Phase.APPROVAL)
+
     def mic_active(self) -> bool:
         with self._lock:
             return self.listening and not self.muted
@@ -268,8 +276,10 @@ class Controller:
             if speaking:
                 self._utt = _Utterance(self.audio_generation, time.monotonic(), self._stop_epoch)
                 self._utt.metrics.speech_start = time.monotonic()
-            elif self._utt is not None and not self._utt.partial:
-                pass
+            else:
+                # The listener hands over an utterance before speech ends; one still here was
+                # too short to be one, and nothing waits for it.
+                self._utt = None
         self._refresh()
 
     def on_voice(self, samples: np.ndarray, started: bool) -> None:
@@ -303,7 +313,7 @@ class Controller:
             if self.local is not None and idle and not utt.local and not utt.early_text:
                 intent = None
                 for stable in self._streaming.stable_prefixes().values():
-                    intent = intent or localintent.parse_prefix(stable)
+                    intent = intent or localintent.parse_prefix(stable, self.local.web_apps)
                 if intent is not None:
                     utt.local.append(intent)
                     utt.metrics.local_action = time.monotonic()
@@ -461,12 +471,12 @@ class Controller:
             return ""
         done = list(utt.local)
         if not done:
-            intent = localintent.parse_prefix(text)
-            if intent is not None and localintent.is_fully_covered(text, intent):
+            intent = localintent.parse_prefix(text, self.local.web_apps)
+            if intent is not None and localintent.is_fully_covered(text, intent, self.local.web_apps):
                 utt.metrics.local_action = time.monotonic()
                 self._run_local(intent)
                 done.append(intent)
-        if done and localintent.is_fully_covered(text, done[0]):
+        if done and localintent.is_fully_covered(text, done[0], self.local.web_apps):
             self._begin_run(Mode.FINAL) if not utt.local else self._set_mode(Mode.FINAL)
             self._context_notes.append(done[0].context())  # the model hears about it next time
             if utt.early_text and self.session_id:
@@ -683,6 +693,7 @@ class Controller:
             if p.get("id") in self._released_for:
                 self.permission = self._held_permissions.pop(i)
                 self.phase = Phase.APPROVAL
+                log.info("approval shown: %s", self._permission_text(self.permission))
                 return
 
     def _release_for(self, pid: str) -> None:
@@ -735,6 +746,7 @@ class Controller:
                 self.step = T("step") + ": " + _short_tool(name)
             elif kind == "session.tool.called":
                 name = self._tool_names.get(d.get("id", ""), "")
+                self.tool_calls.append(_short_tool(name))
                 self.step = T("step") + ": " + _describe_call(name, d.get("input") or {})
                 self._tool_started[d.get("id", "")] = time.monotonic()
                 log.info("tool call %s", _describe_call(name, d.get("input") or {}) if self.log_transcripts else name)

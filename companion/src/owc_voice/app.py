@@ -51,6 +51,8 @@ def _args(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument("--scenario", type=Path, help="run a test scenario file (implies nothing else)")
     p.add_argument("--report", type=Path, help="write metrics and the scenario result here (JSON)")
     p.add_argument("--accept-injected-esc", action="store_true", help="test only: let synthetic Esc presses stop")
+    p.add_argument("--web-app", action="append", default=[], metavar="NAME=URL",
+                   help='a web page "open NAME" opens at once, e.g. chat=http://127.0.0.1:8770/chat/')
     p.add_argument("--browser-arg", action="append", default=[], help="extra Microsoft Edge argument, e.g. --inprivate")
     p.add_argument("--jira-search-url", help="Jira search URL with {query}, e.g. https://issues.apache.org/jira/issues/?jql=text~%%22{query}%%22")
     p.add_argument("--plugin-path", help="desktop plugin entry file (default: the plugin in this repository)")
@@ -128,6 +130,7 @@ class App:
         self.exit_code = 0
         self._mic_exec = ThreadPoolExecutor(max_workers=1, thread_name_prefix="owc-mic")
         self.ready = threading.Event()
+        self._stopping = threading.Event()  # set at shutdown; ends background loops
 
     # --- startup ------------------------------------------------------------------------
     def start(self) -> None:
@@ -221,7 +224,9 @@ class App:
         jira = self.args.jira_search_url or s.extra.get("jira_search_url", "")
         local = LocalActions(browser_args=self.args.browser_arg or s.extra.get("browser_args", []),
                              jira_search_url=jira, notes_dir=self.data / "notes",
-                             browser_home=s.extra.get("browser_home", ""))
+                             browser_home=s.extra.get("browser_home", ""),
+                             web_apps={**s.extra.get("web_apps", {}),
+                                       **dict(a.split("=", 1) for a in self.args.web_app)})
         c = Controller(
             oc, StateFile(), release, self._set_mic, self._new_generation, streaming, recognize,
             agent=s.agent, model=model, fast_final_confidence=s.fast_final_confidence, early_start=s.early_start,
@@ -250,10 +255,33 @@ class App:
         c.set_listening(s.start_listening)
         c._refresh()
         self.ready.set()
+        if self.wm is not None:
+            threading.Thread(target=self._watch_takeover, name="owc-takeover", daemon=True).start()
         if self.args.scenario:
             from .scenario import run_scenario
 
             threading.Thread(target=self._run_scenario, args=(run_scenario,), name="owc-scenario", daemon=True).start()
+
+    def _watch_takeover(self) -> None:
+        """Stop the run when the person takes the desktop back (see takeover.py)."""
+        from .takeover import TakeoverWatch
+
+        watch, client = TakeoverWatch(), self.wm.watcher()
+        c = self.controller
+        while not self._stopping.is_set():
+            if not c.run_active():
+                watch.reset()
+            else:
+                try:
+                    state = client.call("ControlStatus", {}, timeout=0.5).get("state")
+                except Exception:
+                    state = None
+                    client = self.wm.watcher()  # Windows-MCP may have been restarted
+                if watch.observe(state):
+                    log.info("the person took the desktop back (%s): stopping the run", state)
+                    c.stop("takeover")
+                    watch.reset()
+            self._stopping.wait(0.15)
 
     def _run_scenario(self, run_scenario) -> None:
         result = run_scenario(self, self.args.scenario)
@@ -311,6 +339,7 @@ class App:
     # --- shutdown -----------------------------------------------------------------------
     def shutdown(self) -> None:
         log.info("shutting down")
+        self._stopping.set()
         c = self.controller
         if c is not None:
             if c.phase.value in ("working", "starting", "approval"):

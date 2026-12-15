@@ -1,0 +1,12 @@
+# Self-chat send (fixture chat): exactly one confirmation, naming the chat "Alex (Du)" and the
+# message; the stand-in allows only that. The fixture log must show the send to "me".
+fixture-mark
+mark send
+wav ../tests/fixtures/de_selfchat.wav
+wait working|approval|done|failed 30
+decide-approvals contains-all "Alex (Du)&Test vom Sprachassistenten" 180
+elapsed send
+expect-approvals 1
+expect-fixture chat send to=me
+check-released 3
+screenshot selfchat-send.png

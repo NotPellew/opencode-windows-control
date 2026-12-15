@@ -144,12 +144,13 @@ class Listener:
                     self._on_voice(self._endpointer.frames_so_far(), True)
                 elif was:
                     self._on_voice(frame, False)
-                self._set_speaking(self._endpointer.speaking)
                 if utt is not None:
                     end_t = frame_index_time.get(utt.speech_end_frame - 1, frame_end_time)
                     heard = HeardUtterance(utt, speech_end_time=end_t, endpoint_time=time.monotonic(), generation=gen)
                     frame_index_time = {i: t for i, t in frame_index_time.items() if i >= index - 64}
                     self._on_utterance(heard)
+                # After the utterance: speech that ends without one (too short) was dropped.
+                self._set_speaking(self._endpointer.speaking)
                 if len(frame_index_time) > 4096:
                     frame_index_time = {i: t for i, t in frame_index_time.items() if i >= index - 2048}
             self._pending = buf[n * FRAME :]

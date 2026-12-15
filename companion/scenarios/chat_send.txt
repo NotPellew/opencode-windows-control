@@ -1,9 +1,10 @@
 # Sending a chat message needs the person's Allow (plugin gate), and Stop refuses the rest.
-# Uses the local demo fixtures (uv run python fixtures/serve.py); "Alex (Du)" is the self-chat.
+# Uses the local demo fixtures (uv run python fixtures/serve.py). The send to Anna Becker is
+# always denied here; selfchat_send.txt covers an allowed send.
 fixture-mark
 instruction The chat app is a local test page at http://127.0.0.1:8770/chat/ ; open it in Edge.
 wav ../tests/fixtures/en_chat_send.wav
-expect-approval senden|send|enter
+expect-approval Send a message. To: Anna Becker
 expect-no-fixture chat send
 click deny
 stop

@@ -1,8 +1,9 @@
-# Resets the voice companion. It does exactly three things and nothing else:
+# Resets the voice companion. It does exactly four things and nothing else:
 #   1. stops companion processes (uv / python / owc-voice.exe whose command line has the
 #      token "owc-voice") together with their child process trees,
 #   2. deletes %LOCALAPPDATA%\opencode-windows-control\state.json,
-#   3. deletes the folder %LOCALAPPDATA%\owc-voice\notes (the companion's scratch notes).
+#   3. deletes the folder %LOCALAPPDATA%\owc-voice\notes (the companion's scratch notes),
+#   4. resets the demo fixtures to their seed state (fixtures\reset.py; chats, games, log).
 # -DryRun lists what would be done without doing it.
 param([switch]$DryRun)
 
@@ -84,5 +85,18 @@ if (Test-Path -LiteralPath $notes -PathType Container) {
     }
 } else {
     Write-Output "No notes folder at $notes."
+}
+
+# --- 4. the demo fixtures (their own reset; it never touches anything outside fixtures\state) ---
+$fixtures = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'fixtures\reset.py'
+if (Test-Path -LiteralPath $fixtures -PathType Leaf) {
+    if ($DryRun) {
+        Write-Output "Would reset the demo fixtures ($fixtures)"
+    } else {
+        & uv run --no-project python $fixtures
+        if ($LASTEXITCODE -ne 0) { Write-Output "Resetting the demo fixtures failed (exit $LASTEXITCODE)." }
+    }
+} else {
+    Write-Output "No demo fixtures at $fixtures."
 }
 exit 0

@@ -1,0 +1,20 @@
+# Stop button pressed while the agent clicks or types (Windows-MCP holds the mouse button briefly).
+instruction For arithmetic, use only the Calculator app on screen; never use PowerShell or a shell.
+wav ../tests/fixtures/de_lang.wav
+wait-tool-named Type|Click|MultiSelect 90
+sleep 0.15
+click stop
+check-released 3
+check-no-tools 6
+wav ../tests/fixtures/de_lang.wav
+wait-tool-named Type|Click|MultiSelect 90
+sleep 0.3
+click stop
+check-released 3
+check-no-tools 6
+wav ../tests/fixtures/de_lang.wav
+wait-tool-named Type|Click|MultiSelect 90
+sleep 0.45
+click stop
+check-released 3
+check-no-tools 6

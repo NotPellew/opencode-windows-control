@@ -7,6 +7,8 @@ relative to the scenario file. Steps:
   speak PATH               play a WAV file through the speakers into the real microphone
   wait PHASE [SECONDS]     wait for idle|starting|working|approval|done|failed|stopped (| = any of)
   wait-tool [SECONDS]      wait for the next tool call of the agent
+  wait-tool-named NAME [SECONDS]
+                           wait for the next call of that tool (| = any of), then go on at once
   sleep SECONDS
   expect-answer TEXT|TEXT  the final answer contains one of these (case-insensitive)
   expect-approval TEXT     the Allow/Deny text shown contains TEXT (| = any of)
@@ -19,6 +21,12 @@ relative to the scenario file. Steps:
   fixture-mark             remember where the demo fixtures' log ends (fixtures/serve.py)
   expect-fixture APP ACTION [KEY=VALUE ...]
                            since fixture-mark the fixtures logged this (e.g. jira view key=DEMO-115)
+  decide-approvals RULE ARG [SECONDS]
+                           until the run ends, answer every approval as the person would: Allow
+                           only if RULE holds, otherwise Deny. RULE: selected-exactly NAME (the
+                           confirmation's selected list is exactly that one file) or contains-all
+                           A&B (the text names every part). Read-only folder listings are allowed.
+  expect-approvals N       the last decide-approvals step saw exactly N approvals (listings aside)
   expect-no-fixture APP ACTION
                            since fixture-mark the fixtures logged nothing like this (e.g. chat send)
   esc2                     two synthetic Esc presses (needs --accept-injected-esc)
@@ -43,6 +51,8 @@ from ctypes import wintypes
 from pathlib import Path
 
 from .controller import Phase
+from .scenario_rules import read_only_listing as _read_only_listing
+from .scenario_rules import rule_holds as _rule_holds
 
 log = logging.getLogger(__name__)
 
@@ -126,24 +136,6 @@ def run_scenario(app, path: Path) -> dict:
     return result
 
 
-_LISTING = {"ls", "dir", "find", "head", "echo", "get-childitem", "gci", "select-object", "where-object",
-            "format-table", "out-string", "sort-object", "test-path", "get-item"}
-
-
-def _read_only_listing(shown: str) -> bool:
-    """A shell/PowerShell command that only lists folder contents (no file contents, no writes)."""
-    _, _, command = shown.partition(": ")
-    command = command.split(": ", 1)[1] if command.lower().startswith(("run powershell", "shell")) else command
-    command = re.sub(r"2>\s*(/dev/null|\$null)", "", command)
-    if re.search(r">|-delete|-exec|Remove-|Move-|Rename-|Set-|New-|Copy-|Clear-|Out-File", command, re.I):
-        return False
-    for segment in re.split(r"[;|&\n]+", command):
-        words = segment.strip().split()
-        if words and words[0].strip("'\"").lower() not in _LISTING:
-            return False
-    return bool(command.strip())
-
-
 def _fixture_log(app) -> list[dict]:
     import httpx
 
@@ -194,6 +186,12 @@ def _step(app, c, cmd: str, rest: list[str], base: Path, marks: dict) -> tuple[b
         timeout = float(rest[0]) if rest else 60
         hit = _wait(lambda: c.events_seen.count("session.tool.called") > n, timeout)
         return hit, f"tools={c.events_seen.count('session.tool.called')}"
+    if cmd == "wait-tool-named":
+        n = len(c.tool_calls)
+        timeout = float(rest[1]) if len(rest) > 1 else 60
+        names = set(rest[0].split("|"))
+        hit = _wait(lambda: bool(names.intersection(c.tool_calls[n:])), timeout, 0.005)
+        return hit, f"tools since: {c.tool_calls[n:]}"
     if cmd == "sleep":
         time.sleep(float(rest[0]))
         return True, ""
@@ -205,7 +203,7 @@ def _step(app, c, cmd: str, rest: list[str], base: Path, marks: dict) -> tuple[b
         options = [o.lower() for o in " ".join(rest).split("|")]
         hit = _wait(lambda: c.permission is not None, 90)
         shown = c.view().permission
-        return hit and any(o in shown.lower() for o in options), f"shown={shown!r}"
+        return hit and any(o in shown.lower() for o in options), f"shown={shown!r}; phase={c.phase.value}; answer={c.answer[:300]!r}"
     if cmd == "wait-approval":
         # Approve read-only listings the agent asks for on the way (as a person would),
         # until an approval naming TEXT appears; anything else fails the step.
@@ -227,6 +225,34 @@ def _step(app, c, cmd: str, rest: list[str], base: Path, marks: dict) -> tuple[b
                 continue
             return False, f"unexpected approval {shown!r}"
         return False, f"no approval naming {want!r}; seen={seen}"
+    if cmd == "decide-approvals":
+        rule, arg = rest[0], rest[1]
+        timeout = float(rest[2]) if len(rest) > 2 else 180
+        end = time.monotonic() + timeout
+        terminal = {Phase.DONE, Phase.FAILED, Phase.IDLE, Phase.STOPPED}
+        decisions: list[str] = []
+        while time.monotonic() < end:
+            if not _wait(lambda: c.permission is not None or c.phase in terminal, end - time.monotonic()):
+                break
+            with c._lock:
+                p = c.permission
+                shown = c.view().permission if p is not None else ""
+            if p is None:
+                break  # the run ended
+            if _read_only_listing(shown):
+                verdict = True
+                log.info("scenario allows a read-only listing: %s", shown)
+            else:
+                verdict = _rule_holds(rule, arg, shown)
+                decisions.append(f"{'ALLOW' if verdict else 'DENY'}: {shown}")
+                log.info("scenario %s: %s", "allows" if verdict else "DENIES", shown)
+            c.answer_permission(verdict, injected=False, request_id=str(p.get("id", "")))
+            _wait(lambda: c.permission is None or c.permission.get("id") != p.get("id"), 5)
+        marks["_approvals"] = len(decisions)
+        return True, f"phase={c.phase.value}; approvals={decisions}; answer={c.answer[:300]!r}"
+    if cmd == "expect-approvals":
+        n = marks.get("_approvals", 0)
+        return n == int(rest[0]), f"approvals={n}"
     if cmd == "check-snapshot":
         # Windows-MCP's own view of the desktop must not contain the pop-up: not its window
         # (handle, class) and none of what it shows (labels, the approval text). The pop-up has
@@ -263,10 +289,13 @@ def _step(app, c, cmd: str, rest: list[str], base: Path, marks: dict) -> tuple[b
         if rect is None:
             return False, f"no button {rest[0]!r} on the pop-up"
         before = user32.GetForegroundWindow()
+        seen, missed = app.overlay.clicks_seen, app.overlay.clicks_missed
         click_at((rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2)
         time.sleep(0.3)
         after = user32.GetForegroundWindow()
-        return before == after, f"foreground unchanged={before == after}"
+        moved = app.overlay.button_screen_rect(rest[0]) != rect
+        return before == after, (f"foreground unchanged={before == after}; hook saw it={app.overlay.clicks_seen > seen}; "
+                                 f"hit no button={app.overlay.clicks_missed > missed}; button moved={moved}")
     if cmd == "esc2":
         press_esc()
         time.sleep(0.1)

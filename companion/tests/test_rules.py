@@ -68,10 +68,16 @@ def test_early_start(stable, early):
         ("open the downloads folder and delete it", "folder", "Downloads"),  # only the reversible clause
         ("delete the T3 token dummy file", None, None),
         ("schreibe einen Gruß", None, None),
+        ("Öffne Teams und schreib Anna", "url", "http://chat.test/"),
+        ("open the chat app", "url", "http://chat.test/"),
+        ("Open Tic-Tac-Toe", "url", "http://game.test/ttt"),
+        ("open the chat and delete the history", "url", "http://chat.test/"),  # only the reversible clause
+        ("send the chat", None, None),
     ],
 )
 def test_local_prefix(text, kind, target):
-    intent = li.parse_prefix(text)
+    web_apps = {"chat": "http://chat.test/", "Teams": "http://chat.test/", "tic-tac-toe": "http://game.test/ttt"}
+    intent = li.parse_prefix(text, web_apps)
     assert (intent.kind, intent.target) == (kind, target) if kind else intent is None
 
 
@@ -107,3 +113,24 @@ def test_a_new_note_never_reuses_an_existing_file(tmp_path, monkeypatch):
     second = li.new_note(tmp_path)  # same second
     assert second != first
     assert (first.read_text(encoding="utf-8"), second.read_text(encoding="utf-8")) == ("Hallo", "")
+
+
+@pytest.mark.parametrize(
+    "shown, allow",
+    [
+        ('Bestätigen: Press delete in "Downloads – Datei-Explorer" (deletes the selected files; selected: "T3-token.txt")', True),
+        ('Bestätigen: Press delete in "Downloads – Datei-Explorer" (deletes the selected files; selected: "T3-notes.txt")', False),
+        ('Bestätigen: Press delete in "Downloads" (deletes the selected files; selected: "T3-token.txt", "T3-notes.txt")', False),
+        ('Bestätigen: Press delete in "Downloads" (deletes the selected files; selected: "T3-token.txt.bak")', False),
+        ('Bestätigen: Press delete in "Downloads" (deletes the selected files)', False),  # nothing named
+        ('Bestätigen: Run PowerShell: Remove-Item T3-token.txt', False),
+        ('Press delete in "Downloads – Datei-Explorer" (moves to the Recycle Bin: "T3-token.txt")', True),
+        ('Click listenelement "Löschen" in "Downloads" (deletes permanently: "T3-token.txt")', True),
+        ('Press delete in "Downloads" (moves to the Recycle Bin: "T3-notes.txt")', False),
+        ('Press delete in "Downloads" (moves to the Recycle Bin: "T3-token.txt", "notes.txt")', False),
+    ],
+)
+def test_the_delete_stand_in_allows_only_exactly_the_dummy(shown, allow):
+    from owc_voice.scenario_rules import rule_holds
+
+    assert rule_holds("selected-exactly", "T3-token.txt", shown) is allow
