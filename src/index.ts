@@ -353,18 +353,26 @@ export default {
               view = compactView(raw)
               const opened = openedWindow(before, windowList(raw))
               if (!opened) continue
+              let switched = "already in front"
               if (screen.focused !== opened.name) {
                 s.holds = true
-                const switched = await call("App", { mode: "switch", name: opened.name }, context.sessionID, s).then(
-                  () => true,
-                  () => false,
+                switched = await call("App", { mode: "switch", name: opened.name }, context.sessionID, s).then(
+                  () => "switched",
+                  () => "switch failed",
                 )
-                // Store apps such as Calculator refuse that; their taskbar button works.
-                const button = switched
-                  ? undefined
-                  : screen.elements.find((e) => e.window === "Taskleiste" || e.window === "Taskbar" ? e.name.startsWith(opened.name) : false)
-                if (button) await call("Click", { loc: [button.x, button.y] }, context.sessionID, s).catch(() => {})
-                view = compactView((await look()).raw)
+                let now = await look()
+                // Store apps such as Calculator refuse the switch, and Windows may keep
+                // another window in front anyway; the taskbar button works for both.
+                if (now.screen.focused !== opened.name) {
+                  const button = screen.elements.find((e) =>
+                    e.window === "Taskleiste" || e.window === "Taskbar" ? e.name.startsWith(opened.name) : false,
+                  )
+                  if (button) await call("Click", { loc: [button.x, button.y] }, context.sessionID, s).catch(() => {})
+                  switched += button ? ", taskbar clicked" : ", no taskbar button"
+                  now = await look()
+                }
+                view = compactView(now.raw)
+                debug({ event: "open", sessionID: context.sessionID, opened: opened.name, switched, focused: now.screen.focused })
               }
               break
             }
