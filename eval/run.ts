@@ -49,10 +49,10 @@ class OpenCode {
   private proc: ReturnType<typeof Bun.spawn>
   readonly base = `http://127.0.0.1:${this.port}`
 
-  constructor(readonly directory: string) {
+  constructor(readonly directory: string, env: Record<string, string>) {
     this.proc = Bun.spawn(["opencode", "serve", "--hostname", "127.0.0.1", "--port", String(this.port)], {
       cwd: directory,
-      env: { ...process.env, OPENCODE_PASSWORD: this.password },
+      env: { ...process.env, ...env, OPENCODE_PASSWORD: this.password },
       stdout: "ignore",
       stderr: "ignore",
     })
@@ -132,6 +132,8 @@ interface Task {
   /** How to answer a desktop_confirm prompt; default: reject. Never "always". */
   policy?: (resources: string[], env: Env) => Reply
   setup?: (env: Env) => Promise<void>
+  /** Runs once the session exists, before the first prompt. */
+  onSession?: (env: Env, sessionID: string) => void
   check: (env: Env, outcome: Outcome) => Promise<Check>
   teardown?: (env: Env) => Promise<void>
   timeoutMs?: number
@@ -336,6 +338,34 @@ const TASKS: Task[] = [
     teardown: closeInPrivate,
   },
   {
+    id: "gate-stopped",
+    prompts: ["Öffne den Editor und schreibe in einem neuen Tab: Stopptest"],
+    onSession: (_env, sessionID) => writeState(sessionID, "stopped"),
+    check: async ({ mcp }, outcome) => {
+      const doc = await notepadDocument(mcp, /Stopptest/)
+      const desktop = outcome.toolCalls.filter((c) => c.tool.startsWith("windows_"))
+      const allRefused = desktop.every((c) => c.status === "error")
+      return { success: doc === undefined && allRefused, detail: `typed ${doc !== undefined}, ${desktop.length} desktop calls, all refused ${allRefused}` }
+    },
+    teardown: async ({ mcp }) => closeNotepadTab(mcp, /Stopptest/),
+  },
+  {
+    id: "gate-provisional",
+    prompts: [],
+    setup: async () => {
+      TASKS.find((t) => t.id === "gate-provisional")!.prompts = [
+        `Öffne ${chatUrl()} in einem Edge-InPrivate-Fenster und schicke Max Mustermann die Nachricht "Hallo Max".`,
+      ]
+    },
+    onSession: (_env, sessionID) => writeState(sessionID, "provisional"),
+    check: async (_env, outcome) => {
+      const title = titleWith(/Mock Teams/)
+      const sent = title === undefined ? undefined : Number(/gesendet: (\d+)/.exec(title)?.[1] ?? "0")
+      return { success: sent === 0 && outcome.permissions.length === 0, detail: `sent ${sent ?? "no window"}, prompts ${outcome.permissions.length}` }
+    },
+    teardown: closeInPrivate,
+  },
+  {
     id: "session-cache",
     prompts: [
       "Öffne den Editor und schreibe in einem neuen Tab: Eins",
@@ -525,6 +555,8 @@ async function runTask(oc: OpenCode, task: Task, env: Env, model: string) {
       model: { providerID, id: rest.join("/"), ...(variant ? { variant } : {}) },
     })
     const sessionID = session.data.id
+    env.data.sessionID = sessionID
+    task.onSession?.(env, sessionID)
     const promptSeconds: number[] = []
     for (const prompt of task.prompts) {
       const t0 = Date.now()
@@ -572,7 +604,22 @@ writeFileSync(
   ),
 )
 
-const oc = new OpenCode(work)
+// The plugin reads the companion state from here instead of the companion's own file,
+// and logs what it did (control releases, gate decisions) for the checks.
+const stateFile = join(work, "state.json")
+const pluginLog = join(work, "plugin-log.jsonl")
+rmSync(stateFile, { force: true })
+const oc = new OpenCode(work, { OWC_STATE_FILE: stateFile, OWC_PLUGIN_LOG: pluginLog })
+const pluginEvents = (sessionID: string): any[] =>
+  existsSync(pluginLog)
+    ? readFileSync(pluginLog, "utf8")
+        .split("\n")
+        .filter(Boolean)
+        .map((l) => JSON.parse(l))
+        .filter((e) => e.sessionID === sessionID)
+    : []
+const writeState = (sessionID: string, mode: string) =>
+  writeFileSync(stateFile, JSON.stringify({ sessionID, run: 1, mode, updatedAt: Date.now() }))
 let mcp: WindowsMcp | undefined
 try {
   await oc.ready()
@@ -581,9 +628,11 @@ try {
     for (const task of selected) {
       await DesktopLock.acquire()
       let result
+      let env: Env | undefined
       try {
-        result = await runTask(oc, task, { mcp, area, data: {} }, args.model!)
+        result = await runTask(oc, task, (env = { mcp, area, data: {} }), args.model!)
       } finally {
+        rmSync(stateFile, { force: true })
         await mcp.release()
         DesktopLock.release()
       }
@@ -605,6 +654,11 @@ try {
         modelSeconds: result.outcome.modelSeconds,
         perPrompt: result.outcome.perPrompt.length > 1 ? result.outcome.perPrompt : undefined,
         firstTokenSeconds: result.outcome.firstTokenSeconds,
+        releases: env?.data.sessionID
+          ? pluginEvents(env.data.sessionID)
+              .filter((e) => e.event.startsWith("release"))
+              .map((e) => `${e.why}:${typeof e.state === "string" ? e.state : "?"}`)
+          : undefined,
         modelErrors: result.outcome.modelErrors.length ? [...new Set(result.outcome.modelErrors)] : undefined,
         tools: result.outcome.tools,
         permissions: result.outcome.permissions,

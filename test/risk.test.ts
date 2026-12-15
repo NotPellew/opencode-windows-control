@@ -24,7 +24,9 @@ UI Tree:
 desktop
 ├── window "Downloads – Datei-Explorer"
 │   ├── [#30] (640,300) listenelement "bericht.txt"  [action: click]
-│   ├── [#29] (640,330) listenelement "dummy-token.txt"  [action: click]  [selected]
+│   ├── [#29] (640,330) listenobjekt "dummy-token.txt"  [action: click]  [focused]  [selected]
+│   ├── [#31] (1858,994) optionsfeld "Details"  [action: click]  [selected]
+│   ├── [#32] (93,199) strukturelement "Start"  [action: click]  [selected]
 │   ├── [#28] (420,152) schaltfläche "Löschen"  [action: click]
 │   ├── menüleiste "Systemmenü"
 │   │   └── [#27] (103,103) menüelement "Systemmenü"  [action: click]
@@ -63,12 +65,12 @@ const chatFocused = { ...screen, focused: "Posteingang – Outlook" }
 
 describe("parseSnapshot", () => {
   test("reads every element of the 0.9 tree with its window, centre, type, name and label", () => {
-    expect(screen.elements).toHaveLength(13)
+    expect(screen.elements).toHaveLength(15)
     expect(screen.elements[1]).toEqual({
       window: "Downloads – Datei-Explorer",
       x: 640,
       y: 330,
-      type: "listenelement",
+      type: "listenobjekt",
       name: "dummy-token.txt",
       label: 29,
       selected: true,
@@ -87,6 +89,16 @@ describe("parseSnapshot", () => {
   test("reads the Snapshot as Windows-MCP sends it: JSON text of a list", () => {
     expect(parseSnapshot(JSON.stringify([SNAPSHOT_09, "screenshot"]))).toEqual(screen)
     expect(parseSnapshot([SNAPSHOT_09])).toEqual(screen)
+  })
+
+  test("reads English control types, which have spaces", () => {
+    const english = parseSnapshot(`window "Downloads - File Explorer"
+│   ├── [#7] (601,256) list item "report.txt"  [action: click]  [selected]
+│   └── [#8] (40,90) menu item "Delete"  [action: click]`)
+    expect(english.elements.map((e) => [e.type, e.name, e.label])).toEqual([
+      ["list item", "report.txt", 7],
+      ["menu item", "Delete", 8],
+    ])
   })
 
   test("still reads the older flat list", () => {

@@ -143,7 +143,8 @@ export function normalizeShortcut(shortcut: string): string {
 //   ├── (812,64) button "Send"  [action: click] focused
 // Line breaks inside names are escaped, so every element is one line.
 const WINDOW_LINE = /^[│├└─\s]*window "(.*)"\s*$/
-const ELEMENT_LINE = /^[│├└─\s]*(?:\[#(\d+)\] )?\((-?\d+),(-?\d+)\) (\S+) "(.*)"  \[action: \w+\](.*)$/
+// Control types are localized and may have spaces ("list item", "menu item").
+const ELEMENT_LINE = /^[│├└─\s]*(?:\[#(\d+)\] )?\((-?\d+),(-?\d+)\) ([^"]+?) "(.*)"  \[action: \w+\](.*)$/
 
 // Windows-MCP returns the Snapshot as a list of text blocks, which reaches OpenCode
 // as JSON text (`["\n    Cursor Position: ..."]`) or already decoded.
@@ -300,8 +301,13 @@ function clickRisk(t: Target, screen: Screen, verb: string): string | undefined 
   }
 }
 
+// Files and other items in a list; not the selected view button, tab or folder in the tree.
+const LIST_ITEM = /^(list ?item|listenobjekt|listenelement)$/i
+
 function selection(screen: Screen, window: string): string {
-  const names = screen.elements.filter((e) => e.selected && e.window === window).map((e) => `"${e.name}"`)
+  const names = screen.elements
+    .filter((e) => e.selected && e.window === window && LIST_ITEM.test(e.type))
+    .map((e) => `"${e.name}"`)
   return names.length > 0 ? `; selected: ${names.join(", ")}` : ""
 }
 

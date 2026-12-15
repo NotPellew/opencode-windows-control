@@ -3,7 +3,7 @@
 //
 // V2 reads `id` and `setup` from the default export, so the plugin needs no
 // package import and runs from a plain directory.
-import { existsSync, readFileSync, statSync } from "node:fs"
+import { appendFileSync, existsSync, readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { assess, dependsOnScreen, NO_SCREEN, parseSnapshot, type Screen } from "./risk.ts"
 import { gate, parseCompanionState, type CompanionState } from "./gate.ts"
@@ -128,6 +128,8 @@ function snapshotOf(result: unknown): unknown {
 
 /** The voice companion's state file, read on every desktop call; it is tiny. */
 export function companionStatePath(): string | undefined {
+  // OWC_STATE_FILE points tests at their own file instead of the companion's.
+  if (process.env.OWC_STATE_FILE) return process.env.OWC_STATE_FILE
   const base = process.env.LOCALAPPDATA
   return base ? join(base, "opencode-windows-control", "state.json") : undefined
 }
@@ -139,6 +141,15 @@ function readCompanionState(path: string | undefined): CompanionState | undefine
   } catch {
     return undefined // No companion running.
   }
+}
+
+/** Opt-in local debug log (OWC_PLUGIN_LOG=<file>): what the plugin did, never sent anywhere. */
+function debug(entry: Record<string, unknown>): void {
+  const file = process.env.OWC_PLUGIN_LOG
+  if (!file) return
+  try {
+    appendFileSync(file, JSON.stringify({ time: new Date().toISOString(), ...entry }) + "\n")
+  } catch {}
 }
 
 /** Per-session desktop state the confirmation rules and control release need. */
@@ -248,14 +259,16 @@ export default {
 
     // Hands the desktop back to the person: Windows-MCP keeps AI control, and swallows
     // the person's keyboard and mouse, until it is released or taken over.
-    const release = async (sessionID: string) => {
+    const release = async (sessionID: string, why: string) => {
       const s = sessions.get(sessionID)
       if (!s?.holds) return
       s.holds = false
       try {
-        await call("ControlStatus", { release: true }, sessionID, s)
-      } catch {
+        const result = await call("ControlStatus", { release: true }, sessionID, s)
+        debug({ event: "release", sessionID, why, state: (result?.output as { state?: unknown } | undefined)?.state ?? textOf(result).slice(0, 200) })
+      } catch (error) {
         // The server is gone or restarting; it holds no control then.
+        debug({ event: "release-failed", sessionID, why, error: String(error).slice(0, 200) })
       }
     }
 
@@ -352,7 +365,7 @@ export default {
       const types = ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"]
       for await (const event of ctx.event.subscribe({ types })) {
         const sessionID = event?.data?.sessionID
-        if (typeof sessionID === "string" && types.includes(event.type)) await release(sessionID)
+        if (typeof sessionID === "string" && types.includes(event.type)) await release(sessionID, event.type)
       }
     })().catch(() => {})
 
@@ -409,7 +422,8 @@ export default {
       const decision = gate(readCompanionState(statePath), event.sessionID, assess(tool, input, s.screen))
       if (decision.kind === "run") return
       // The person must be able to answer, or has stopped: give the desktop back.
-      await release(event.sessionID)
+      await release(event.sessionID, decision.kind === "ask" ? "before-confirmation" : "refused")
+      debug({ event: "gate", sessionID: event.sessionID, tool, decision })
       // Throwing fails this call before it runs; the model reads the reason.
       if (decision.kind === "refuse") throw new Error(decision.reason)
       // Resolves when the person allows; a refusal rejects with a Tool.Error that
@@ -425,7 +439,7 @@ export default {
     })
 
     return async () => {
-      await Promise.all([...sessions.keys()].map(release))
+      await Promise.all([...sessions.keys()].map((id) => release(id, "plugin-stop")))
     }
   },
 }
