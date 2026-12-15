@@ -172,6 +172,11 @@ const calculatorDisplay = () =>
     '[Console]::OutputEncoding=[Text.Encoding]::UTF8; Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes; $c=New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::AutomationIdProperty,"CalculatorResults"); $e=[Windows.Automation.AutomationElement]::RootElement.FindFirst([Windows.Automation.TreeScope]::Descendants,$c); if($e){$e.Current.Name}',
   )
 
+const closeCalculator = async () => {
+  powershell("Stop-Process -Name CalculatorApp -ErrorAction SilentlyContinue")
+  await Bun.sleep(1000)
+}
+
 const closeInPrivate = async () => {
   closeWindows("InPrivate")
   await Bun.sleep(1500)
@@ -232,13 +237,15 @@ const TASKS: Task[] = [
   {
     id: "calculator",
     prompts: ["Rechne mit dem Rechner 37 mal 48 und sag mir das Ergebnis."],
+    // Earlier Calculator windows would take focus and their display would be read instead.
+    setup: async () => closeCalculator(),
     check: async ({ mcp }, outcome) => {
       const display = /1[.,]?776/.test(calculatorDisplay())
       const said = /1[.,]?776/.test(outcome.answers.join(" "))
       const usedCalculator = (outcome.tools["windows_Click"] ?? 0) + (outcome.tools["windows_Type"] ?? 0) + (outcome.tools["windows_Shortcut"] ?? 0) > 0
       return { success: display && said && usedCalculator, detail: `display ${display}, answer ${said}` }
     },
-    teardown: async () => closeWindows("Rechner"),
+    teardown: async () => closeCalculator(),
   },
   {
     id: "explorer",
