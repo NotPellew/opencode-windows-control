@@ -21,6 +21,9 @@ with any model you use in OpenCode, and asks you before anything that is hard to
   Send/Senden or Delete/Löschen, Delete or Ctrl+D in File Explorer (with the selected
   files), Enter or Delete in mail and chat apps, `Ctrl+Enter`, `Alt+F4`, `Shift+Delete`,
   drag and drop, starting executables, and any Windows-MCP tool or mode it does not know.
+  A send shows who gets the message and its text (first 80 characters), read from the
+  screen: `Send a message. To: Max Müller. Text: "Bin gleich da". (...)`. What it cannot
+  read it calls unknown (`To: recipient unknown`) instead of leaving it out.
 - Gives the desktop back to you before every confirmation and after every request,
   however it ends: Windows-MCP otherwise keeps control and swallows your keyboard.
 - Keeps other agents (build, plan) away from the desktop tools unless you opt in.

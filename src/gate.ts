@@ -12,6 +12,7 @@
 //   navigation keys, typing into an address or search box without Enter); every
 //   other call is refused without asking, because the full request may change it.
 // - final: risky calls ask the person, as without the companion.
+// In every mode, a call the rules refuse outright (a Delete with no file selected) is refused.
 // A session not named in the file is used by hand and gets the normal flow.
 // After the person approves a call, the state is read again: a Stop or a new
 // request in the meantime refuses the call (see `stillCurrent`).
@@ -104,7 +105,11 @@ export function parseCompanionState(text: string): CompanionState | undefined {
 
 /** `provisionalOk`: what `allowedWhileProvisional` says about this call. */
 export function gate(state: CompanionState | undefined, sessionID: string, verdict: Verdict, provisionalOk: boolean): Gate {
-  const normal: Gate = verdict.risky ? { kind: "ask", summary: verdict.summary } : { kind: "run" }
+  const normal: Gate = !verdict.risky
+    ? { kind: "run" }
+    : "refuse" in verdict
+      ? { kind: "refuse", reason: verdict.refuse }
+      : { kind: "ask", summary: verdict.summary }
   if (state === undefined || state.sessionID !== sessionID) return normal
   switch (state.mode) {
     case "stopped":

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { assess, dependsOnScreen, NO_SCREEN, normalizeShortcut, parseSnapshot } from "../src/risk.ts"
+import { assess, dependsOnScreen, NO_SCREEN, normalizeShortcut, parseSnapshot, type Screen } from "../src/risk.ts"
 
 // Shaped like Windows-MCP 0.9.1's Snapshot on a German Windows 11 (lines copied from
 // real output, names replaced): a header with the focused window, then the UI tree
@@ -80,6 +80,7 @@ describe("parseSnapshot", () => {
       name: "dummy-token.txt",
       label: 29,
       selected: true,
+      focused: true,
     })
   })
 
@@ -116,8 +117,19 @@ describe("parseSnapshot", () => {
       type: "button",
       name: "Senden",
       selected: false,
+      focused: false,
     })
     expect(old.elements[4]?.window).toBe("Dateien")
+  })
+
+  test("reads which element has focus and what a field holds, even when the text looks like a flag", () => {
+    const field = parseSnapshot(`window "Max Müller | Chat"
+│   ├── [#46] (1101,517) bearbeiten "Nachricht an Max Müller"  [action: click]  [focused]  [value:"ok [selected]"]
+│   └── [#8] (901,75) bearbeiten "Adress- und Suchleiste"  [action: click]  [value:"say "hi"] [focused]"]  [shortcut:Ctrl+L]`)
+    expect(field.elements.map((e) => [e.focused, e.selected, e.value])).toEqual([
+      [true, false, "ok [selected]"],
+      [false, false, 'say "hi"] [focused]'],
+    ])
   })
 })
 
@@ -200,14 +212,125 @@ describe("assess", () => {
   test("the confirmation names the element and its window", () => {
     expect(assess("Click", { label: 5 }, screen)).toEqual({
       risky: true,
-      summary: 'Click schaltfläche "Senden" in "Posteingang – Outlook"',
+      summary: 'Send a message. To: recipient unknown. Text: unknown. (Click schaltfläche "Senden" in "Posteingang – Outlook")',
     })
   })
 
-  test("Delete in File Explorer names the selected files", () => {
+  test("Delete in File Explorer names the selected file", () => {
     expect(assess("Shortcut", { shortcut: "Entf" }, screen)).toEqual({
       risky: true,
-      summary: 'Press delete in "Downloads – Datei-Explorer" (deletes the selected files; selected: "dummy-token.txt")',
+      summary: 'Press delete in "Downloads – Datei-Explorer" (moves to the Recycle Bin: "dummy-token.txt")',
+    })
+  })
+})
+
+describe("deleting files needs exactly one selected file on the current screen", () => {
+  const explorer = (items: string) =>
+    parseSnapshot(`    Focused Window:
+    Name                         Depth  Status      Width    Height    Handle
+---------------------------  -------  --------  -------  --------  --------
+Downloads – Datei-Explorer         2  Normal       1440       740    329390
+
+UI Tree:
+desktop
+├── window "Downloads – Datei-Explorer"
+${items}
+│   ├── [#31] (1858,994) optionsfeld "Details"  [action: click]  [selected]
+│   └── [#28] (420,152) schaltfläche "Löschen"  [action: click]`)
+  const none = explorer(`│   ├── [#29] (640,330) listenobjekt "dummy-token.txt"  [action: click]  [focused]
+│   ├── [#30] (640,360) listenobjekt "pairing-link.txt"  [action: click]`)
+  const dummy = explorer(`│   ├── [#29] (640,330) listenobjekt "dummy-token.txt"  [action: click]  [focused]  [selected]
+│   ├── [#30] (640,360) listenobjekt "pairing-link.txt"  [action: click]`)
+  const both = explorer(`│   ├── [#29] (640,330) listenobjekt "dummy-token.txt"  [action: click]  [selected]
+│   ├── [#30] (640,360) listenobjekt "pairing-link.txt"  [action: click]  [focused]  [selected]`)
+  const pairing = explorer(`│   ├── [#29] (640,330) listenobjekt "dummy-token.txt"  [action: click]
+│   ├── [#30] (640,360) listenobjekt "pairing-link.txt"  [action: click]  [focused]  [selected]`)
+  // Windows 11's context menu opens as its own window over Explorer.
+  const contextMenu = parseSnapshot(`window "Downloads – Datei-Explorer"
+│   ├── [#29] (640,330) listenobjekt "dummy-token.txt"  [action: click]  [selected]
+window "PopupHost"
+│   └── [#40] (700,400) schaltfläche "Löschen"  [action: click]`)
+
+  type Outcome = "refuse" | string
+  const cases: [string, string, Record<string, unknown>, Screen, Outcome][] = [
+    ["Delete with nothing selected is refused", "Shortcut", { shortcut: "delete" }, none, "refuse"],
+    ["Entf with nothing selected is refused", "Shortcut", { shortcut: "Entf" }, none, "refuse"],
+    ["Shift+Delete with nothing selected is refused", "Shortcut", { shortcut: "shift+delete" }, none, "refuse"],
+    ["Ctrl+D with nothing selected is refused", "Shortcut", { shortcut: "ctrl+d" }, none, "refuse"],
+    ["the Löschen button with nothing selected is refused", "Click", { label: 28 }, none, "refuse"],
+    ["Delete with no current Snapshot (stale or none) is refused", "Shortcut", { shortcut: "delete" }, NO_SCREEN, "refuse"],
+    ["Delete with the dummy and the pairing file selected is refused", "Shortcut", { shortcut: "delete" }, both, "refuse"],
+    ["the Löschen button with two files selected is refused", "Click", { label: 28 }, both, "refuse"],
+    ["Delete with only the dummy selected asks, naming it", "Shortcut", { shortcut: "delete" }, dummy,
+      'Press delete in "Downloads – Datei-Explorer" (moves to the Recycle Bin: "dummy-token.txt")'],
+    ["Delete with only the pairing file selected asks, naming it", "Shortcut", { shortcut: "delete" }, pairing,
+      'Press delete in "Downloads – Datei-Explorer" (moves to the Recycle Bin: "pairing-link.txt")'],
+    ["Shift+Delete says it is permanent", "Shortcut", { shortcut: "Umschalt+Entf" }, dummy,
+      'Press shift+delete in "Downloads – Datei-Explorer" (deletes permanently, bypassing the Recycle Bin: "dummy-token.txt")'],
+    ["the Löschen button names the selected file", "Click", { label: 28 }, dummy,
+      'Click schaltfläche "Löschen" in "Downloads – Datei-Explorer" (moves to the Recycle Bin: "dummy-token.txt")'],
+    ["a context menu's Löschen names Explorer's selected file", "Click", { label: 40 }, contextMenu,
+      'Click schaltfläche "Löschen" in "Downloads – Datei-Explorer" (moves to the Recycle Bin: "dummy-token.txt")'],
+  ]
+  for (const [name, tool, input, on, expected] of cases) {
+    test(name, () => {
+      const verdict = assess(tool, input, on)
+      if (expected === "refuse") expect("refuse" in verdict && verdict.refuse).toContain("[selected]")
+      else expect(verdict).toEqual({ risky: true, summary: expected })
+    })
+  }
+
+  test("Delete outside File Explorer is not about files", () => {
+    expect(assess("Shortcut", { shortcut: "delete" }, { ...none, focused: "Unbenannt – Notepad" })).toEqual({ risky: false })
+  })
+})
+
+describe("a send's confirmation shows recipient and message", () => {
+  // Lead A's live run: Enter into a chat whose tab title names no contact.
+  const leadA = parseSnapshot(`Focused Window:
+Name                                                          Depth  Status    Width  Height  Handle
+------------------------------------------------------------  -----  ------  -------  ------  ------
+Chat und 1 weitere Seite - Persönlich – Microsoft​ Edge            0  Normal     1920    1080  1234
+
+window "Chat und 1 weitere Seite - Persönlich – Microsoft​ Edge"
+│   ├── [#8] (901,75) bearbeiten "Adress- und Suchleiste"  [action: click]  [value:"127.0.0.1:8771/chat/c/max"]
+│   ├── [#46] (1101,517) bearbeiten "Nachricht an Max Müller"  [action: click]  [focused]  [value:"Bin gleich da"]
+│   └── [#47] (1489,517) schaltfläche "Senden"  [action: click]`)
+  const titled = parseSnapshot(`window "Alex (Du) | Chat - [InPrivate] – Microsoft​ Edge"
+│   ├── [#20] (547,236) bearbeiten "Personen suchen"  [action: click]
+│   ├── [#46] (1101,517) bearbeiten "Nachricht eingeben"  [action: click]  [focused]  [value:""]
+│   └── [#47] (1489,517) schaltfläche "Senden"  [action: click]`)
+  const blind = { elements: [], focused: "Chat und 1 weitere Seite - Persönlich – Microsoft​ Edge" }
+  const mail = parseSnapshot(`window "Unbenannt - Nachricht (HTML) - Outlook"
+│   ├── [#3] (300,120) bearbeiten "An"  [action: click]  [value:"Anna Berger"]
+│   └── [#4] (60,120) schaltfläche "Senden"  [action: click]`)
+  const long = "x".repeat(200)
+
+  const cases: [string, string, Record<string, unknown>, Screen, string, string][] = [
+    ["Lead A's case: Enter with no text sends what the focused field holds", "Type", { text: "", press_enter: true }, leadA, "Max Müller", '"Bin gleich da"'],
+    ["typed text is added to what the field holds", "Type", { label: 46, text: " – 5 min", press_enter: true }, leadA, "Max Müller", '"Bin gleich da – 5 min"'],
+    ["clear replaces what the field holds", "Type", { label: 46, text: "Hallo", clear: true, press_enter: true }, leadA, "Max Müller", '"Hallo"'],
+    ["a send button sends the message field's text", "Click", { label: 47 }, leadA, "Max Müller", '"Bin gleich da"'],
+    ["a click next to the send button too", "Click", { loc: [1460, 517] }, leadA, "Max Müller", '"Bin gleich da"'],
+    ["Enter as a key in a chat sends the focused field's text", "Shortcut", { shortcut: "enter" }, leadA, "Max Müller", '"Bin gleich da"'],
+    ["the chat title names the recipient when the field does not", "Type", { label: 46, text: "Hallo", press_enter: true }, titled, "Alex (Du)", '"Hallo"'],
+    ["a mail's To field names the recipient", "Click", { label: 4 }, mail, "Anna Berger", "unknown"],
+    ["nothing on screen: both are said to be unknown", "Type", { text: "", press_enter: true }, blind, "recipient unknown", "unknown"],
+    ["typed text is shown even when the field is not on screen", "Type", { text: "Hallo", press_enter: true }, blind, "recipient unknown", '"Hallo"'],
+    ["long messages are cut to 80 characters", "Type", { label: 46, text: long, clear: true, press_enter: true }, leadA, "Max Müller", `"${"x".repeat(79)}…"`],
+  ]
+  for (const [name, tool, input, on, to, text] of cases) {
+    test(name, () => {
+      const verdict = assess(tool, input, on)
+      expect(verdict.risky && /^Send a message\. To: (.*?)\. Text: (.*?)\. \(/.exec(verdict.summary)?.slice(1)).toEqual([to, text])
+    })
+  }
+
+  test("the whole confirmation for Lead A's case", () => {
+    expect(assess("Type", { text: "", press_enter: true }, leadA)).toEqual({
+      risky: true,
+      summary:
+        'Send a message. To: Max Müller. Text: "Bin gleich da". (Type "" and press Enter into "Chat und 1 weitere Seite - Persönlich – Microsoft​ Edge")',
     })
   })
 })

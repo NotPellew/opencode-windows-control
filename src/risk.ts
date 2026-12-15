@@ -22,6 +22,10 @@ export interface Element {
   readonly label?: number
   /** Shown with `[selected]`: the chosen list item, tab or radio button. */
   readonly selected: boolean
+  /** Shown with `[focused]`: the element that has keyboard focus. */
+  readonly focused: boolean
+  /** Shown with `[value:"..."]`: what a text field or address bar holds. */
+  readonly value?: string
 }
 
 /** What the latest Snapshot showed. */
@@ -33,11 +37,20 @@ export interface Screen {
 
 export const NO_SCREEN: Screen = { elements: [] }
 
-export type Verdict = { readonly risky: false } | { readonly risky: true; readonly summary: string }
+/**
+ * Safe calls run. Risky calls ask the person, showing `summary`. Calls that cannot be
+ * made safe by asking, because the person could not tell what they would do (a Delete
+ * with no file selected), are refused with `refuse`, which tells the model what to do.
+ */
+export type Verdict =
+  | { readonly risky: false }
+  | { readonly risky: true; readonly summary: string }
+  | { readonly risky: true; readonly refuse: string }
 
 const SAFE: Verdict = { risky: false }
 
 const risky = (summary: string): Verdict => ({ risky: true, summary })
+const refused = (reason: string): Verdict => ({ risky: true, refuse: reason })
 
 // Words on a button or in typed text that mean an action is hard to take back.
 // English and German, because work machines often run a German Windows.
@@ -99,8 +112,9 @@ const RISKY_SHORTCUTS = new Map<string, string>([
 
 // Shortcuts that are risky only in some windows.
 const FILE_WINDOW_SHORTCUTS = new Map<string, string>([
-  ["delete", "deletes the selected files"],
-  ["ctrl+d", "deletes the selected files"],
+  ["delete", "moves to the Recycle Bin"],
+  ["ctrl+d", "moves to the Recycle Bin"],
+  ["shift+delete", "deletes permanently, bypassing the Recycle Bin"],
 ])
 const MESSAGING_SHORTCUTS = new Map<string, string>([
   ["enter", "may send the message"],
@@ -152,6 +166,8 @@ export function normalizeShortcut(shortcut: string): string {
 // Line breaks inside names are escaped, so every element is one line.
 const WINDOW_LINE = /^[│├└─\s]*window "(.*)"\s*$/
 // Control types are localized and may have spaces ("list item", "menu item").
+// `[value:"..."]` runs to the last `"]` before the next meta or the line end.
+const VALUE_META = /\[value:"(.*)"\](?=\s{2}\[|\s*$)/
 const ELEMENT_LINE = /^[│├└─\s]*(?:\[#(\d+)\] )?\((-?\d+),(-?\d+)\) ([^"]+?) "(.*)"  \[action: \w+\](.*)$/
 
 // Windows-MCP returns the Snapshot as a list of text blocks, which reaches OpenCode
@@ -188,6 +204,10 @@ export function parseSnapshot(output: unknown): Screen {
     }
     const row = ELEMENT_LINE.exec(line)
     if (!row) continue
+    const metas = row[6] ?? ""
+    // The value is page text and may hold anything, so it is cut out before the flags are read.
+    const value = VALUE_META.exec(metas)
+    const flags = value ? metas.replace(value[0], "") : metas
     elements.push({
       window,
       x: Number(row[2]),
@@ -195,7 +215,9 @@ export function parseSnapshot(output: unknown): Screen {
       type: row[4] ?? "",
       name: row[5] ?? "",
       ...(row[1] === undefined ? {} : { label: Number(row[1]) }),
-      selected: /\[selected\]/.test(row[6] ?? ""),
+      selected: /\[selected\]/.test(flags),
+      focused: /\[focused\]|(?:^|\s)focused(?:\s|$)/.test(flags),
+      ...(value ? { value: value[1] ?? "" } : {}),
     })
   }
   return focused === undefined ? { elements } : { elements, focused }
@@ -302,15 +324,19 @@ export function typesEnter(input: Record<string, unknown>): boolean {
   return enters(input)
 }
 
+function nearestRisky(screen: Screen, loc: readonly [number, number]): Element | undefined {
+  return screen.elements
+    .filter((e) => riskyElement(e) && Math.hypot(e.x - loc[0], e.y - loc[1]) <= NEAR)
+    .sort((a, b) => Math.hypot(a.x - loc[0], a.y - loc[1]) - Math.hypot(b.x - loc[0], b.y - loc[1]))[0]
+}
+
 function clickRisk(t: Target, screen: Screen, verb: string): string | undefined {
   switch (t.kind) {
     case "element":
       return riskyElement(t.element) ? `${verb} ${describe(t.element)}` : undefined
     case "point": {
       if (screen.elements.length === 0) return `${verb} at (${t.loc[0]},${t.loc[1]}) without a Snapshot to tell what is there`
-      const near = screen.elements
-        .filter((e) => riskyElement(e) && Math.hypot(e.x - t.loc[0], e.y - t.loc[1]) <= NEAR)
-        .sort((a, b) => Math.hypot(a.x - t.loc[0], a.y - t.loc[1]) - Math.hypot(b.x - t.loc[0], b.y - t.loc[1]))[0]
+      const near = nearestRisky(screen, t.loc)
       return near ? `${verb} at (${t.loc[0]},${t.loc[1]}), next to ${describe(near)}` : undefined
     }
     case "unknown":
@@ -323,11 +349,116 @@ function clickRisk(t: Target, screen: Screen, verb: string): string | undefined 
 // Files and other items in a list; not the selected view button, tab or folder in the tree.
 const LIST_ITEM = /^(list ?item|listenobjekt|listenelement)$/i
 
-function selection(screen: Screen, window: string): string {
-  const names = screen.elements
-    .filter((e) => e.selected && e.window === window && LIST_ITEM.test(e.type))
-    .map((e) => `"${e.name}"`)
-  return names.length > 0 ? `; selected: ${names.join(", ")}` : ""
+function selectedItems(screen: Screen, window: string): Element[] {
+  return screen.elements.filter((e) => e.selected && e.window === window && LIST_ITEM.test(e.type))
+}
+
+// File deletion acts on whatever is selected, so it runs only on one file the person
+// can see named in the confirmation. Several files are deleted one at a time.
+const CHECK_SELECTION = "Click the file to select it, take a Snapshot, check that exactly that file shows [selected], then delete it."
+
+function fileDeletion(screen: Screen, window: string | undefined, how: string, effect: string): Verdict {
+  if (window === undefined) {
+    return refused(`It is not known what is selected: there is no current Snapshot of the file window. ${CHECK_SELECTION}`)
+  }
+  const items = selectedItems(screen, window)
+  if (items.length === 0) return refused(`No file is selected in "${window}", so this would delete an unknown item. ${CHECK_SELECTION}`)
+  const names = items.map((e) => `"${e.name}"`).join(", ")
+  if (items.length > 1) {
+    return refused(`Several items are selected in "${window}" (${names}). Delete one file at a time. ${CHECK_SELECTION}`)
+  }
+  return risky(`${how} in "${window}" (${effect}: ${names})`)
+}
+
+// Buttons and menu items that delete the selection in File Explorer or on the desktop.
+const DELETE_CONTROL = /^(löschen|delete|endgültig löschen|permanently delete|in den papierkorb verschieben|move to recycle bin)\b/i
+// Windows that hold a context menu rather than an app.
+const MENU_WINDOW = /^(|popuphost|kontextmenü|context ?menu)$/i
+
+// The file window whose selection a click on `e` would delete, or null when it deletes no files.
+// undefined: it deletes files, but which window's selection cannot be told.
+function deletesFilesIn(e: Element, screen: Screen): string | undefined | null {
+  if (!DELETE_CONTROL.test(e.name.trim())) return null
+  if (FILE_WINDOW.test(e.window)) return e.window
+  if (!MENU_WINDOW.test(e.window)) return null
+  const fileWindows = new Set(screen.elements.map((x) => x.window).filter((w) => FILE_WINDOW.test(w)))
+  if (fileWindows.size === 0) return null
+  return fileWindows.size === 1 ? [...fileWindows][0] : undefined
+}
+
+// What a send would send, and to whom, so the person can tell what Allow does.
+// Everything here is read from the screen; whatever cannot be read is said to be unknown.
+
+// Fields that hold text the person types, as opposed to the page or a list.
+const TEXT_FIELD = /^(bearbeiten|edit|text ?feld|text ?box|eingabefeld|kombinationsfeld|combo ?box)$/i
+// Buttons that send what was typed.
+const SEND_WORD = /(?<![\p{L}\p{N}])(send|senden|absenden|abschicken|submit|post|posten|reply|antworten)(?![\p{L}\p{N}])/iu
+// A message field named after its recipient: "Nachricht an Alex (Du)", "Message @alex".
+const ADDRESSED_FIELD = /^(?:nachricht an|nachricht für|antwort an|message to|reply to)\s+(.+)$|^message\s+([@#].+)$/i
+// A mail recipient field: An / To.
+const RECIPIENT_FIELD = /^(an|to|empfänger|recipients?)$/i
+// Chat apps put the chat's name first in the window title: "Alex (Du) | Chat - [InPrivate] – Microsoft Edge".
+const CHAT_TITLE = /\bchat\b|teams|slack|whatsapp|signal|telegram|discord/i
+const GENERIC_TITLE_PART =
+  /^(chats?|microsoft ?teams|teams|slack|discord|whatsapp|signal|telegram|microsoft ?edge|google chrome|mozilla firefox|\[?inprivate\]?|.+ und \d+ weitere seiten?|.+ and \d+ more pages?)$/i
+const MESSAGE_PREVIEW = 80
+
+function isMessageField(e: Element): boolean {
+  return TEXT_FIELD.test(e.type) && MESSAGE_FIELD.test(e.name)
+}
+
+function recipient(screen: Screen, window: string, field: Element | undefined): string | undefined {
+  const addressed = field ? ADDRESSED_FIELD.exec(field.name) : null
+  const named = addressed?.[1] ?? addressed?.[2]
+  if (named) return named.trim()
+  const to = screen.elements.find((e) => e.window === window && RECIPIENT_FIELD.test(e.name) && e.value)
+  if (to?.value) return to.value
+  if (!CHAT_TITLE.test(window)) return undefined
+  // Edge appends " - <profile> – Microsoft Edge"; the profile is not the recipient.
+  const page = window.replace(/\u200b/g, "").replace(/\s+-\s+[^–|-]*\s+–\s+microsoft edge$/i, "")
+  return page.split(/\s+[|–—-]\s+/).map((p) => p.trim()).find((p) => p !== "" && !GENERIC_TITLE_PART.test(p))
+}
+
+function preview(text: string): string {
+  const flat = text.replace(/\s+/g, " ").trim()
+  return flat.length > MESSAGE_PREVIEW ? `${flat.slice(0, MESSAGE_PREVIEW - 1)}…` : flat
+}
+
+/** "Send a message. To: X. Text: "…"." with each part read from the screen or said to be unknown. */
+function outgoing(screen: Screen, window: string, field: Element | undefined, text: string | undefined, how: string): string {
+  const to = recipient(screen, window, field)
+  const shown = text === undefined ? "unknown" : `"${preview(text)}"`
+  return `Send a message. To: ${to ?? "recipient unknown"}. Text: ${shown}. (${how})`
+}
+
+// The message field a send from `window` would send: the focused one, else the only one there.
+function messageFieldIn(screen: Screen, window: string): Element | undefined {
+  const fields = screen.elements.filter((e) => e.window === window && TEXT_FIELD.test(e.type))
+  const focused = fields.find((e) => e.focused)
+  if (focused) return focused
+  const named = fields.filter(isMessageField)
+  return named.length === 1 ? named[0] : undefined
+}
+
+// Whether a click on `e` sends a message: a send button in a chat or mail window, or
+// next to a message field.
+function sendsMessage(e: Element, screen: Screen): boolean {
+  if (!SEND_WORD.test(e.name)) return false
+  return MESSAGING_WINDOW.test(e.window) || screen.elements.some((f) => f.window === e.window && isMessageField(f))
+}
+
+function clickVerdict(t: Target, screen: Screen, verb: string): Verdict {
+  const why = clickRisk(t, screen, verb)
+  if (!why) return SAFE
+  const button = t.kind === "element" ? t.element : t.kind === "point" ? nearestRisky(screen, t.loc) : undefined
+  const files = button && verb !== "Right-click" ? deletesFilesIn(button, screen) : null
+  if (files !== null && button) {
+    const permanent = /endgültig|permanently/i.test(button.name)
+    return fileDeletion(screen, files, `${verb} ${button.type} "${button.name}"`, permanent ? "deletes permanently" : "moves to the Recycle Bin")
+  }
+  if (!button || !sendsMessage(button, screen)) return risky(why)
+  const field = messageFieldIn(screen, button.window)
+  return risky(outgoing(screen, button.window, field, field?.value, why))
 }
 
 /**
@@ -397,20 +528,22 @@ export function assess(tool: string, input: Record<string, unknown>, screen: Scr
     }
     case "shortcut": {
       const keys = normalizeShortcut(String(input.shortcut ?? ""))
+      const deletes = FILE_WINDOW_SHORTCUTS.get(keys)
+      // Without a Snapshot the focused window, and so what Delete would hit, is unknown.
+      if (deletes && screen.focused === undefined) return fileDeletion(screen, undefined, `Press ${keys}`, deletes)
+      const focused = screen.focused ?? ""
+      if (deletes && FILE_WINDOW.test(focused)) return fileDeletion(screen, focused, `Press ${keys}`, deletes)
       const why = RISKY_SHORTCUTS.get(keys)
       if (why) return risky(`Press ${keys} (${why})`)
-      const focused = screen.focused ?? ""
-      const inFiles = FILE_WINDOW.test(focused) ? FILE_WINDOW_SHORTCUTS.get(keys) : undefined
-      if (inFiles) return risky(`Press ${keys} in "${focused}" (${inFiles}${selection(screen, focused)})`)
       const inChat = MESSAGING_WINDOW.test(focused) ? MESSAGING_SHORTCUTS.get(keys) : undefined
-      if (inChat) return risky(`Press ${keys} in "${focused}" (${inChat})`)
-      return SAFE
+      if (inChat === undefined) return SAFE
+      if (keys !== "enter") return risky(`Press ${keys} in "${focused}" (${inChat})`)
+      const field = messageFieldIn(screen, focused)
+      return risky(outgoing(screen, focused, field, field?.value, `Press enter in "${focused}"`))
     }
     case "click": {
       const t = target(input.loc, input.label, screen)
-      const verb = input.button === "right" ? "Right-click" : "Click"
-      const why = clickRisk(t, screen, verb)
-      return why ? risky(why) : SAFE
+      return clickVerdict(t, screen, input.button === "right" ? "Right-click" : "Click")
     }
     case "multiselect": {
       const targets = [
@@ -418,8 +551,8 @@ export function assess(tool: string, input: Record<string, unknown>, screen: Scr
         ...asList(input.labels).map((label) => target(undefined, label, screen)),
       ]
       for (const t of targets) {
-        const why = clickRisk(t, screen, "Select")
-        if (why) return risky(why)
+        const verdict = clickVerdict(t, screen, "Select")
+        if (verdict.risky) return verdict
       }
       return SAFE
     }
@@ -439,10 +572,16 @@ export function assess(tool: string, input: Record<string, unknown>, screen: Scr
       const t = target(input.loc, input.label, screen)
       const into = t.kind === "element" ? t.element.window : (screen.focused ?? "")
       const where = t.kind === "element" ? ` into ${describe(t.element)}` : into ? ` into "${into}"` : ""
-      if (riskyWord(text)) return risky(`Type "${text}" and press Enter${where}`)
-      if (MESSAGING_WINDOW.test(into)) return risky(`Type "${text}" and press Enter${where} (may send it)`)
-      if (t.kind === "element" && MESSAGE_FIELD.test(t.element.name)) return risky(`Type "${text}" and press Enter${where} (may send it)`)
-      return SAFE
+      const how = `Type "${text}" and press Enter${where}`
+      const field = t.kind === "element" ? t.element : t.kind === "none" ? messageFieldIn(screen, into) : undefined
+      if (MESSAGING_WINDOW.test(into) || (field !== undefined && MESSAGE_FIELD.test(field.name))) {
+        // Type adds to what the field holds unless told to clear it first.
+        const typed = text.replace(/[\r\n]+$/, "")
+        const before = asBool(input.clear) ? "" : field?.value
+        const sent = before !== undefined ? before + typed : typed !== "" ? typed : undefined
+        return risky(outgoing(screen, into, field, sent, how))
+      }
+      return riskyWord(text) ? risky(how) : SAFE
     }
     case "multiedit":
       // Types into several fields without pressing Enter.

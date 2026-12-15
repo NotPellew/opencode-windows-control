@@ -419,15 +419,13 @@ export default {
             s.stale = false
           }
         } catch {
-          // Decide on the older Snapshot; a click with none at all asks.
+          // Decided below as with no Snapshot.
         }
       }
-      const decision = gate(
-        companion,
-        event.sessionID,
-        assess(tool, input, s.screen),
-        allowedWhileProvisional(tool, input, s.screen),
-      )
+      // A screen that may have changed since it was read tells nothing about this call:
+      // a click there asks, and a Delete is refused because the selection is unknown.
+      const screen = s.stale && needsScreen ? NO_SCREEN : s.screen
+      const decision = gate(companion, event.sessionID, assess(tool, input, screen), allowedWhileProvisional(tool, input, screen))
       if (decision.kind === "run") return
       // The person must be able to answer, or has stopped: give the desktop back.
       await release(event.sessionID, decision.kind === "ask" ? "before-confirmation" : "refused")

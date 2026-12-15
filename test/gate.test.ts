@@ -12,10 +12,11 @@ import { parseSnapshot } from "../src/risk.ts"
 
 const SAFE = { risky: false } as const
 const RISKY = { risky: true, summary: 'Click schaltfläche "Senden"' } as const
+const BLOCKED = { risky: true, refuse: "No file is selected" } as const
 const at = (mode: CompanionState["mode"]): CompanionState => ({ sessionID: "ses_a", run: 1, mode, updatedAt: 1 })
 
 describe("gate", () => {
-  const cases: [string, CompanionState | undefined, string, typeof SAFE | typeof RISKY, string][] = [
+  const cases: [string, CompanionState | undefined, string, typeof SAFE | typeof RISKY | typeof BLOCKED, string][] = [
     ["no companion: a safe call runs", undefined, "ses_a", SAFE, "run"],
     ["no companion: a risky call asks", undefined, "ses_a", RISKY, "ask"],
     ["another session: a risky call asks", at("stopped"), "ses_b", RISKY, "ask"],
@@ -26,6 +27,10 @@ describe("gate", () => {
     ["provisional: a risky call is refused without asking", at("provisional"), "ses_a", RISKY, "refuse"],
     ["final: a safe call runs", at("final"), "ses_a", SAFE, "run"],
     ["final: a risky call asks", at("final"), "ses_a", RISKY, "ask"],
+    // Calls the rules refuse outright are never put to the person.
+    ["no companion: a call the rules refuse is refused", undefined, "ses_a", BLOCKED, "refuse"],
+    ["another session: a call the rules refuse is refused", at("stopped"), "ses_b", BLOCKED, "refuse"],
+    ["final: a call the rules refuse is refused", at("final"), "ses_a", BLOCKED, "refuse"],
   ]
   // Calls in these cases are on the provisional allow-list; see allowedWhileProvisional below.
   for (const [name, state, sessionID, verdict, expected] of cases) {
@@ -45,6 +50,7 @@ describe("gate", () => {
     expect(gate(at("stopped"), "ses_a", SAFE, true)).toEqual({ kind: "refuse", reason: STOPPED_REASON })
     expect(gate(at("provisional"), "ses_a", RISKY, true)).toEqual({ kind: "refuse", reason: PROVISIONAL_REASON })
     expect(gate(at("final"), "ses_a", RISKY, true)).toEqual({ kind: "ask", summary: RISKY.summary })
+    expect(gate(undefined, "ses_a", BLOCKED, true)).toEqual({ kind: "refuse", reason: BLOCKED.refuse })
   })
 })
 
