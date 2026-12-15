@@ -24,6 +24,8 @@ with any model you use in OpenCode, and asks you before anything that is hard to
   A send shows who gets the message and its text (first 80 characters), read from the
   screen: `Send a message. To: Max Müller. Text: "Bin gleich da". (...)`. What it cannot
   read it calls unknown (`To: recipient unknown`) instead of leaving it out.
+- Pressing Space or Enter on a focused button, or typing at it, counts as clicking it.
+  Once you decline a step, the agent can only look until your next message.
 - Gives the desktop back to you before every confirmation and after every request,
   however it ends: Windows-MCP otherwise keeps control and swallows your keyboard.
 - Keeps other agents (build, plan) away from the desktop tools unless you opt in.

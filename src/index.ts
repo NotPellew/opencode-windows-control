@@ -6,7 +6,16 @@
 import { appendFileSync, existsSync, readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { assess, dependsOnScreen, NO_SCREEN, parseSnapshot, type Screen } from "./risk.ts"
-import { allowedWhileProvisional, CHANGED_REASON, gate, parseCompanionState, stillCurrent, type CompanionState } from "./gate.ts"
+import {
+  allowedWhileProvisional,
+  CHANGED_REASON,
+  DECLINED_REASON,
+  gate,
+  looksOnly,
+  parseCompanionState,
+  stillCurrent,
+  type CompanionState,
+} from "./gate.ts"
 import { compactView, openedWindow, windowList } from "./view.ts"
 import { planOpen } from "./open.ts"
 import { DESKTOP_PROMPT } from "./prompt.ts"
@@ -159,6 +168,8 @@ interface SessionState {
   stale: boolean
   /** A controlling tool ran since the last release, so the AI may own the desktop. */
   holds: boolean
+  /** The person declined a step since their last message: only looking runs. */
+  declined: boolean
   /** Identity of the latest desktop call, reused for the plugin's own calls. */
   agent: string
   messageID: string
@@ -242,7 +253,7 @@ export default {
     const state = (sessionID: string, agent: string, messageID: string): SessionState => {
       let s = sessions.get(sessionID)
       if (!s) {
-        s = { screen: NO_SCREEN, stale: true, holds: false, agent, messageID }
+        s = { screen: NO_SCREEN, stale: true, holds: false, declined: false, agent, messageID }
         sessions.set(sessionID, s)
       }
       s.agent = agent
@@ -348,7 +359,10 @@ export default {
 
     // The first prompt after start waits for Windows-MCP, so the model gets its tools.
     let ready = false
-    await ctx.session.hook("prompt", async () => {
+    await ctx.session.hook("prompt", async (event: any) => {
+      // A new message from the person answers an earlier decline.
+      const declined = sessions.get(event.sessionID)
+      if (declined) declined.declined = false
       if (ready) return
       const deadline = Date.now() + STARTUP_WAIT_MS
       while (Date.now() < deadline) {
@@ -435,6 +449,10 @@ export default {
       // A screen that may have changed since it was read tells nothing about this call:
       // a click there asks, and a Delete is refused because the selection is unknown.
       const screen = s.stale && needsScreen ? NO_SCREEN : s.screen
+      if (s.declined && !looksOnly(tool, input)) {
+        debug({ event: "gate", sessionID: event.sessionID, tool, decision: { kind: "refuse", reason: "declined earlier" } })
+        throw new Error(DECLINED_REASON)
+      }
       const decision = gate(companion, event.sessionID, assess(tool, input, screen), allowedWhileProvisional(tool, input, screen))
       if (decision.kind === "run") return
       // The person must be able to answer, or has stopped: give the desktop back.
@@ -444,14 +462,19 @@ export default {
       if (decision.kind === "refuse") throw new Error(decision.reason)
       // Resolves when the person allows; a refusal rejects with a Tool.Error that
       // stops this call before it runs, and the model is told why.
-      await ctx.permission.assert({
-        sessionID: event.sessionID,
-        agent: event.agent,
-        source: { type: "tool", messageID: event.messageID, id: event.id },
-        action: RISKY_ACTION,
-        resources: [decision.summary],
-        save: [decision.summary],
-      })
+      try {
+        await ctx.permission.assert({
+          sessionID: event.sessionID,
+          agent: event.agent,
+          source: { type: "tool", messageID: event.messageID, id: event.id },
+          action: RISKY_ACTION,
+          resources: [decision.summary],
+          save: [decision.summary],
+        })
+      } catch (error) {
+        s.declined = true
+        throw error
+      }
       // The person may have said Stop, or started a new request, while the prompt waited.
       if (!stillCurrent(companion, readCompanionState(statePath), event.sessionID)) {
         debug({ event: "gate", sessionID: event.sessionID, tool, decision: { kind: "refuse", reason: "changed after approval" } })

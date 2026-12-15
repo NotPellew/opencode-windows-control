@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import {
   allowedWhileProvisional,
   gate,
+  looksOnly,
   parseCompanionState,
   PROVISIONAL_REASON,
   stillCurrent,
@@ -126,5 +127,27 @@ describe("stillCurrent after approval", () => {
   ]
   for (const [name, before, after, expected] of cases) {
     test(name, () => expect(stillCurrent(before, after, "ses_a")).toBe(expected))
+  }
+})
+
+describe("after a decline only looking runs", () => {
+  const cases: [string, string, Record<string, unknown>, boolean][] = [
+    ["Snapshot", "Snapshot", {}, true],
+    ["Screenshot", "Screenshot", {}, true],
+    ["a Screenshot saved to a file", "Screenshot", { save_path: "C:/x.png" }, false],
+    ["Wait", "Wait", { duration: 1 }, true],
+    ["WaitFor", "WaitFor", {}, true],
+    ["ControlStatus", "ControlStatus", { release: true }, true],
+    ["Click", "Click", { label: 1 }, false],
+    ["Type", "Type", { label: 1, text: "x" }, false],
+    ["Shortcut", "Shortcut", { shortcut: "tab" }, false],
+    ["Move", "Move", { loc: [1, 1] }, false],
+    ["Scroll", "Scroll", {}, false],
+    ["Clipboard", "Clipboard", { mode: "get" }, false],
+    ["Open", "Open", { target: "notepad" }, false],
+    ["an unknown tool", "Teleport", {}, false],
+  ]
+  for (const [name, tool, input, expected] of cases) {
+    test(name, () => expect(looksOnly(tool, input)).toBe(expected))
   }
 })

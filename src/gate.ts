@@ -40,6 +40,27 @@ export const PROVISIONAL_REASON =
 export const CHANGED_REASON =
   "The person stopped or changed the request while this step waited for approval, so it did not run. Wait for their next request."
 
+export const DECLINED_REASON =
+  "The person declined a step of this request, so nothing more is done on the desktop until they answer. Stop and ask them what to do; do not try another way."
+
+/**
+ * Calls that only look. After the person declined a step, only these run until
+ * their next message: a decline ends the request, it is not an obstacle to route around.
+ */
+export function looksOnly(tool: string, input: Record<string, unknown>): boolean {
+  switch (tool.toLowerCase()) {
+    case "snapshot":
+    case "screenshot":
+      return !input.save_path
+    case "wait":
+    case "waitfor":
+    case "controlstatus":
+      return true
+    default:
+      return false
+  }
+}
+
 // Keys that only move focus, scroll or switch windows and tabs.
 const NAVIGATION_KEYS = new Set([
   "tab", "shift+tab", "up", "down", "left", "right", "escape", "alt+tab", "alt+shift+tab", "ctrl+l", "ctrl+t",
