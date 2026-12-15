@@ -90,8 +90,11 @@ A companion app can steer the desktop agent through
 ```
 
 For that session's desktop calls: `stopped` refuses every call before it runs;
-`provisional` (the person is still speaking) refuses risky calls without asking;
-`final` asks as usual. Other sessions are not affected.
+`provisional` (the person is still speaking) runs only looking, scrolling, opening,
+navigation keys and typing into an address or search box without Enter, and refuses
+everything else without asking; `final` asks as usual. After the person approves a call,
+the plugin reads the file again and refuses the call if they said Stop or started a new
+request meanwhile. Other sessions are not affected.
 
 ## Development
 

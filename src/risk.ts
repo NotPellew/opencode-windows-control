@@ -120,6 +120,11 @@ const ALIASES: Record<string, string> = {
   eingabe: "enter",
   del: "delete",
   entf: "delete",
+  esc: "escape",
+  pgup: "pageup",
+  pgdn: "pagedown",
+  "page up": "pageup",
+  "page down": "pagedown",
   umschalt: "shift",
 }
 
@@ -286,6 +291,17 @@ function target(loc: unknown, label: unknown, screen: Screen): Target {
 }
 
 /** Why a click on `t` needs confirmation, or undefined when it may run. */
+/** The listed element a Click or Type would act on, if the Snapshot shows it. */
+export function targetElement(input: Record<string, unknown>, screen: Screen): Element | undefined {
+  const t = target(input.loc, input.label, screen)
+  return t.kind === "element" ? t.element : undefined
+}
+
+/** Whether a Type call presses Enter, by flag or with a line break in the text. */
+export function typesEnter(input: Record<string, unknown>): boolean {
+  return enters(input)
+}
+
 function clickRisk(t: Target, screen: Screen, verb: string): string | undefined {
   switch (t.kind) {
     case "element":
