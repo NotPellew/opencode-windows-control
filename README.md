@@ -64,6 +64,9 @@ bun test
 
 Safety rules live in `src/risk.ts` and are pure functions with table tests in `test/`.
 
+Offline practice apps for the agent (a Jira-like tracker, a Teams-like chat, 2048 and tic-tac-toe) are in
+[`fixtures/`](fixtures/README.md): `uv run python fixtures/serve.py`, then open `http://127.0.0.1:8770/`.
+
 ## License
 
 MIT
