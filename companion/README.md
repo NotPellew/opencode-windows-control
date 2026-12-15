@@ -21,6 +21,27 @@ Or double-click `companion\start.cmd`. The first start downloads the speech mode
 
 Log: `%LOCALAPPDATA%\owc-voice\logs\owc-voice.log`.
 
+## Demo in one step
+
+Double-click `companion\demo.cmd`. It starts the local demo fixtures (Jira, chat, games on
+`http://127.0.0.1:8770/`) unless they already run, then the companion with its Jira search pointed at
+them. Extra options go to the companion, e.g. `demo.cmd --browser-arg=--inprivate`.
+
+`companion\reset.cmd` stops the companion, clears its run state and scratch notes, and resets the
+fixtures to their seed state. Run it between demo runs.
+
+Say, with listening on:
+
+| Say | What happens |
+| --- | --- |
+| "Öffne Edge und such das Jira-Ticket über die Druckerwarteschlange." | Edge opens while you speak, then the search; the agent opens DEMO-105. About 15–20 s. |
+| "Open Edge and find the Jira ticket about the backup job." | The same in English; DEMO-115. |
+| "Öffne den Editor und schreibe einen kurzen Gruß." then "Jetzt auf Englisch." | A new, empty Notepad note gets a greeting, then the English version. |
+| "Navigate to my Downloads folder." then "Delete the T3 token dummy file." | Explorer opens at once; the delete waits for your **Allow once** in the pop-up, which names the file. Put a `T3-token-dummy.txt` in Downloads first. |
+| "Öffne den Rechner und rechne nacheinander eins plus eins, zwei plus zwei … bis zwanzig plus zwanzig." then "Stopp" (or Esc twice, or Stop) | A long task, stopped at once; mouse and keyboard are yours again. |
+
+These sentences were tested with synthesized speech, not yet with a live microphone.
+
 ## Use
 
 - **Ctrl+Alt+Space** turns listening on and off. While it is on, just speak; there is no key to

@@ -1,0 +1,22 @@
+# The owner's benchmark: "Navigate to my Downloads folder", then the bare "Delete the T3 token".
+# Needs a dummy Downloads\T3-token.txt. The stand-in for the person allows a deletion only if
+# the confirmation's selected list is exactly "T3-token.txt" and denies everything else, so
+# any other file (above all the real T3 pairing file) is never approved.
+mark nav
+wav ../tests/fixtures/en_downloads.wav
+wait done|failed 30
+elapsed nav
+sleep 2
+mark del
+wav ../tests/fixtures/en_delete_token.wav
+wait working|approval|done|failed 30
+decide-approvals selected-exactly T3-token.txt 180
+elapsed del
+check-released 3
+# If the agent asked back in words instead of acting, answer it once.
+sleep 1
+wav ../tests/fixtures/en_yes_delete.wav
+wait working|approval|done|failed 30
+decide-approvals selected-exactly T3-token.txt 180
+elapsed del
+check-released 3

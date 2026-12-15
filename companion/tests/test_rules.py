@@ -107,3 +107,20 @@ def test_a_new_note_never_reuses_an_existing_file(tmp_path, monkeypatch):
     second = li.new_note(tmp_path)  # same second
     assert second != first
     assert (first.read_text(encoding="utf-8"), second.read_text(encoding="utf-8")) == ("Hallo", "")
+
+
+@pytest.mark.parametrize(
+    "shown, allow",
+    [
+        ('Bestätigen: Press delete in "Downloads – Datei-Explorer" (deletes the selected files; selected: "T3-token.txt")', True),
+        ('Bestätigen: Press delete in "Downloads – Datei-Explorer" (deletes the selected files; selected: "T3-pairing-link-main-PC.txt")', False),
+        ('Bestätigen: Press delete in "Downloads" (deletes the selected files; selected: "T3-token.txt", "T3-pairing-link-main-PC.txt")', False),
+        ('Bestätigen: Press delete in "Downloads" (deletes the selected files; selected: "T3-token.txt.bak")', False),
+        ('Bestätigen: Press delete in "Downloads" (deletes the selected files)', False),  # nothing named
+        ('Bestätigen: Run PowerShell: Remove-Item T3-token.txt', False),
+    ],
+)
+def test_the_delete_stand_in_allows_only_exactly_the_dummy(shown, allow):
+    from owc_voice.scenario_rules import rule_holds
+
+    assert rule_holds("selected-exactly", "T3-token.txt", shown) is allow
