@@ -174,6 +174,13 @@ export default {
     const agentID = options.agent ?? "desktop"
     const prefix = `${server}_`
 
+    // Tools the desktop agent never gets: commands, files, registry and processes go
+    // around the screen and its confirmations. options.environment may set another list.
+    const excludedTools = (options.environment?.WINDOWS_MCP_EXCLUDE_TOOLS ?? DEFAULT_EXCLUDED_TOOLS)
+      .split(",")
+      .map((tool) => tool.trim())
+      .filter((tool) => tool !== "")
+
     await ctx.mcp.transform((editor: any) => {
       // A server the person configured themselves wins.
       if (editor.get(server)) return
@@ -191,8 +198,8 @@ export default {
         command: options.command ?? defaultCommand(),
         environment: {
           ANONYMIZED_TELEMETRY: "false",
-          WINDOWS_MCP_EXCLUDE_TOOLS: DEFAULT_EXCLUDED_TOOLS,
           ...options.environment,
+          WINDOWS_MCP_EXCLUDE_TOOLS: excludedTools.join(","),
         },
         codemode: options.codemode === true,
         protocol: "legacy",
@@ -220,6 +227,9 @@ export default {
           // out of its tool list, which also keeps every request short.
           { action: "*", resource: "*", effect: "deny" },
           { action: `${server}_*`, resource: "*", effect: "allow" },
+          // Also when Windows-MCP was started elsewhere (options.url, the person's own
+          // server), which may offer tools the plugin would have excluded.
+          ...excludedTools.map((tool) => ({ action: `${server}_${tool}`, resource: "*", effect: "deny" })),
           ...(options.codemode === true ? [{ action: "execute", resource: "*", effect: "allow" }] : []),
           { action: RISKY_ACTION, resource: "*", effect: "ask" },
         ]
