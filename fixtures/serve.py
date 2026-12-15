@@ -19,8 +19,10 @@ import json
 import os
 import random
 import re
+import socket
 import sys
 import threading
+import time
 import unicodedata
 import urllib.parse
 from http import HTTPStatus
@@ -37,7 +39,7 @@ SEED = 2048  # 2048 tiles come from random.Random(f"{SEED}:{game}:{move}"): same
 OWNER = "me"  # contact id of the self-chat "Yannic (Du)"
 MAX_MESSAGE = 2000
 
-STATIC_TYPES = {".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8"}
+STATIC_FILES = {"style.css": "text/css; charset=utf-8", "game.js": "text/javascript; charset=utf-8"}
 
 
 def esc(value: object) -> str:
@@ -213,7 +215,14 @@ class Store:
     def save(self) -> None:
         tmp = self.state_path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self.state, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, self.state_path)
+        for attempt in range(40):  # a reader or virus scanner holding state.json blocks os.replace on Windows
+            try:
+                os.replace(tmp, self.state_path)
+                return
+            except PermissionError:
+                if attempt == 39:
+                    raise
+                time.sleep(0.05)
 
     def log(self, entry: dict) -> None:
         """Append one entry and persist state. Callers hold self.lock (or are in __init__)."""
@@ -221,13 +230,13 @@ class Store:
         record = {"seq": self.state["seq"],
                   "ts": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds"),
                   **entry}
-        with self.log_path.open("a", encoding="utf-8") as f:
+        self.save()  # state first: a log entry is only written for a change that is saved
+        with self.log_path.open("a", encoding="utf-8", newline="\n") as f:
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
-        self.save()
 
     def read_log(self) -> list[dict]:
-        text = self.log_path.read_text(encoding="utf-8")
-        return [json.loads(line) for line in text.splitlines() if line.strip()]
+        with self.log_path.open(encoding="utf-8", newline="\n") as f:  # not splitlines(): U+2028 may sit in a text
+            return [json.loads(line) for line in f if line.strip()]
 
     def search_tickets(self, query: str) -> list[dict]:
         terms = fold(query).split()
@@ -495,15 +504,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def _form(self) -> dict[str, str]:
         length = int(self.headers.get("Content-Length") or 0)
+        if length > 64 * 1024:
+            raise ValueError("body too large")
         raw = self.rfile.read(length).decode("utf-8") if length else ""
         if self.headers.get("Content-Type", "").startswith("application/json"):
             data = json.loads(raw or "{}")
-            if not isinstance(data, dict):
-                raise ValueError("JSON body must be an object")
-            return {str(k): str(v) for k, v in data.items()}
-        return {k: v[0] for k, v in urllib.parse.parse_qs(raw, keep_blank_values=True).items()}
+            if not isinstance(data, dict) or not all(isinstance(v, (str, int)) and not isinstance(v, bool)
+                                                     for v in data.values()):
+                raise ValueError("JSON body must be an object of strings or numbers")
+            form = {str(k): str(v) for k, v in data.items()}
+        else:
+            form = {k: v[0] for k, v in urllib.parse.parse_qs(raw, keep_blank_values=True, errors="strict").items()}
+        for value in form.values():
+            value.encode("utf-8")  # rejects lone surrogates from JSON escapes such as "\ud800"
+        return form
 
     def _is_prefetch(self) -> bool:
+        """HEAD and browser prefetches are not visits, so they are not logged."""
+        if self.command != "GET":
+            return True
         purpose = (self.headers.get("Sec-Purpose", "") + self.headers.get("Purpose", "")).lower()
         return "prefetch" in purpose or "prerender" in purpose
 
@@ -532,7 +551,7 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/static/"):
             return self._static(path[len("/static/"):])
         if path in ("/jira", "/chat", "/game", "/game/2048", "/game/tictactoe"):
-            return self._redirect(path + "/")
+            return self._redirect(path + "/" + (f"?{url.query}" if url.query else ""))
 
         if path == "/jira/":
             query = qs.get("q", "")
@@ -586,10 +605,9 @@ class Handler(BaseHTTPRequestHandler):
         return self._html(render_not_found(f"Die Seite {path} gibt es nicht."), HTTPStatus.NOT_FOUND)
 
     def _static(self, name: str) -> None:
-        target = (STATIC_DIR / name).resolve()
-        if target.parent != STATIC_DIR or not target.is_file() or target.suffix not in STATIC_TYPES:
+        if name not in STATIC_FILES:  # allowlist before touching the filesystem
             return self._html(render_not_found("Datei nicht gefunden."), HTTPStatus.NOT_FOUND)
-        self._send(HTTPStatus.OK, target.read_bytes(), STATIC_TYPES[target.suffix])
+        self._send(HTTPStatus.OK, (STATIC_DIR / name).read_bytes(), STATIC_FILES[name])
 
     # -- POST
 
@@ -684,24 +702,46 @@ def make_server(port: int, state_dir: Path) -> Server:
     return Server((HOST, port), handler)
 
 
+SERVER_MARKER = "server.json"
+
+
+def running_port(state_dir: Path) -> int | None:
+    """Port of a live server using state_dir, from its marker file; None if none answers."""
+    try:
+        port = int(json.loads((state_dir / SERVER_MARKER).read_text(encoding="utf-8"))["port"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    try:
+        socket.create_connection((HOST, port), timeout=2).close()
+    except OSError:
+        return None
+    return port
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"port on {HOST} (default {DEFAULT_PORT})")
     parser.add_argument("--state-dir", type=Path, default=DEFAULT_STATE_DIR,
                         help="where state.json and log.jsonl live (default: fixtures/state)")
     args = parser.parse_args()
+    marker = args.state_dir / SERVER_MARKER
+    running = running_port(args.state_dir)
+    if running is not None:
+        sys.exit(f"A fixture server already uses {args.state_dir} on port {running}.")
     try:
         server = make_server(args.port, args.state_dir)
     except OSError as exc:
         sys.exit(f"Cannot listen on {HOST}:{args.port}: {exc}")
-    print(f"Demo fixtures on http://{HOST}:{server.server_address[1]}/  (log: {args.state_dir / 'log.jsonl'})",
-          flush=True)
+    port = server.server_address[1]
+    marker.write_text(json.dumps({"port": port}), encoding="utf-8")  # reset.py finds the server through this
+    print(f"Demo fixtures on http://{HOST}:{port}/  (log: {args.state_dir / 'log.jsonl'})", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         server.server_close()
+        marker.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

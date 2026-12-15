@@ -222,10 +222,18 @@ class FixtureServerTest(unittest.TestCase):
         self.assertEqual((res.status, res.headers["Location"]), (303, "/jira/browse/DEMO-105"))
         self.assertEqual(self.get("/jira/browse/DEMO-999").status, 404)
 
-    def test_prefetch_is_not_logged_as_a_view(self) -> None:
-        req = urllib.request.Request(self.base + "/jira/browse/DEMO-101", headers={"Sec-Purpose": "prefetch"})
-        OPENER.open(req, timeout=10).close()
-        self.assertEqual([e["action"] for e in self.log()], ["reset"])
+    def test_prefetch_and_head_are_not_logged(self) -> None:
+        for method, headers in (("GET", {"Sec-Purpose": "prefetch"}), ("GET", {"Purpose": "prefetch"}), ("HEAD", {})):
+            for path in ("/jira/browse/DEMO-101", "/jira/?q=vpn"):
+                with self.subTest(method=method, headers=headers, path=path):
+                    req = urllib.request.Request(self.base + path, method=method, headers=headers)
+                    OPENER.open(req, timeout=10).close()
+                    self.assertEqual([e["action"] for e in self.log()], ["reset"])
+
+    def test_redirect_to_trailing_slash_keeps_the_query(self) -> None:
+        for path, location in (("/jira?q=vpn", "/jira/?q=vpn"), ("/chat?q=anna", "/chat/?q=anna"), ("/game", "/game/")):
+            with self.subTest(path=path):
+                self.assertEqual(self.get(path).headers["Location"], location)
 
     # -- Chat
 
@@ -245,6 +253,24 @@ class FixtureServerTest(unittest.TestCase):
         self.assertTrue(page.links[page.links.index("Jira") + 3].startswith("Yannic (Du)"), page.links)
         res = self.get("/chat/c/me")
         self.assertEqual(audit(res.text).title, "Yannic (Du) | Chat")
+
+    def test_unusual_text_round_trips_through_the_log(self) -> None:
+        text = "Zeile\u2028zwei \U0001F600 <b>&amp;</b>"
+        self.assertEqual(self.post("/chat/c/me/send", {"text": text}).status, 200)
+        self.assertEqual(self.get("/api/log").json()[-1]["text"], text)
+        self.assertIn("&lt;b&gt;&amp;amp;&lt;/b&gt;", self.get("/chat/c/me").text)
+
+    def test_invalid_json_bodies_are_rejected_without_changing_state(self) -> None:
+        for body in (b'{"text": "\\ud800"}', b'{"text": null}', b'{"text": ["a"]}', b'[1]', b'{'):
+            with self.subTest(body=body):
+                req = urllib.request.Request(self.base + "/chat/c/me/send", data=body, method="POST",
+                                             headers={"Content-Type": "application/json", "Accept": "application/json"})
+                with self.assertRaises(urllib.error.HTTPError) as caught:
+                    OPENER.open(req, timeout=10)
+                caught.exception.close()
+                self.assertEqual(caught.exception.code, 400)
+        self.assertEqual([e["action"] for e in self.log()], ["reset"])
+        self.assertEqual(self.post("/chat/c/me/send", {"text": "noch da"}).status, 200)
 
     def test_empty_message_is_rejected_and_not_logged(self) -> None:
         res = self.post("/chat/c/me/send", {"text": "   "}, accept="text/html")
@@ -278,10 +304,17 @@ class FixtureServerTest(unittest.TestCase):
 
     def test_reset_script_uses_running_server(self) -> None:
         self.post("/chat/c/me/send", {"text": "Notiz"})
-        out = subprocess.run([sys.executable, str(FIXTURES / "reset.py"), "--port", str(self.port)],
+        out = subprocess.run([sys.executable, str(FIXTURES / "reset.py"), "--state-dir", str(self.state_dir)],
                              capture_output=True, text=True, timeout=30)
         self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn(f"port {self.port}", out.stdout)  # found the running server, even off the default port
         self.assertEqual([e["action"] for e in self.log()], ["reset"])
+
+    def test_second_server_on_the_same_state_dir_refuses_to_start(self) -> None:
+        out = subprocess.run([sys.executable, str(FIXTURES / "serve.py"), "--port", str(free_port()),
+                              "--state-dir", str(self.state_dir)], capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("already uses", out.stderr)
 
     # -- 2048
 
@@ -385,10 +418,11 @@ class ResetWithoutServerTest(unittest.TestCase):
     def test_reset_script_deletes_state_files_when_no_server_runs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             state_dir = Path(tmp)
-            for name in ("state.json", "log.jsonl"):
-                (state_dir / name).write_text("{}", encoding="utf-8")
-            out = subprocess.run([sys.executable, str(FIXTURES / "reset.py"), "--port", str(free_port()),
-                                  "--state-dir", str(state_dir)], capture_output=True, text=True, timeout=30)
+            (state_dir / "state.json").write_text("{}", encoding="utf-8")
+            (state_dir / "log.jsonl").write_text("{}", encoding="utf-8")
+            (state_dir / "server.json").write_text(json.dumps({"port": free_port()}), encoding="utf-8")  # stale
+            out = subprocess.run([sys.executable, str(FIXTURES / "reset.py"), "--state-dir", str(state_dir)],
+                                 capture_output=True, text=True, timeout=30)
             self.assertEqual(out.returncode, 0, out.stderr)
             self.assertEqual(sorted(p.name for p in state_dir.iterdir()), [])
 

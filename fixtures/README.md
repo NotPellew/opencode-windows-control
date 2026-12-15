@@ -17,9 +17,10 @@ uv run python fixtures/serve.py        # serves http://127.0.0.1:8770/ until Ctr
 uv run python fixtures/reset.py        # restore chats, games and the log to the seed state
 ```
 
-`reset.py` sends `POST http://127.0.0.1:8770/reset`; with no server running it deletes the state files
-instead. Both take `--port` and `--state-dir` (default `fixtures/state/`, git-ignored). State survives a
-server restart until you reset.
+`reset.py` finds the running server through `fixtures/state/server.json` and sends it `POST /reset`; with
+no server running it deletes the state files instead. `serve.py` takes `--port` and `--state-dir`, `reset.py`
+takes `--state-dir` (default `fixtures/state/`, git-ignored). State survives a server restart until you
+reset. A second server on the same state directory refuses to start.
 
 ## URLs
 
@@ -49,8 +50,9 @@ What makes a result checkable:
 ## The log
 
 `fixtures/state/log.jsonl` gets one JSON object per line, numbered by `seq`. A reset empties it and writes
-`{"action": "reset"}` as entry 1. Ticket views and searches are logged too (browser prefetches are not), so
-a benchmark can check which ticket was opened.
+`{"action": "reset"}` as entry 1. Ticket views and searches are logged too, so a benchmark can check which
+ticket was opened. These are request events: a reload or Back can log the same view again, and prefetches
+and `HEAD` requests are not logged. Score "was DEMO-123 viewed", not "how many views".
 
 | `app` | `action` | Extra fields |
 | --- | --- | --- |

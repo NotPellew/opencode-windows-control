@@ -1,39 +1,37 @@
 """Restore every fixture to its seed state: chats, games and the log.
 
-    uv run python fixtures/reset.py [--port 8770] [--state-dir fixtures/state]
+    uv run python fixtures/reset.py [--state-dir fixtures/state]
 
-With the server running this sends POST /reset. Without it, it deletes the state files, so the next start
-begins fresh.
+If a server uses the state dir, this sends it POST /reset (it finds the port in <state-dir>/server.json).
+Otherwise it deletes the state files, so the next start begins fresh.
 """
 
 from __future__ import annotations
 
 import argparse
 import sys
-import urllib.error
 import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from serve import DEFAULT_STATE_DIR, HOST, SERVER_MARKER, running_port  # noqa: E402
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--port", type=int, default=8770)
-    parser.add_argument("--state-dir", type=Path, default=HERE / "state")
+    parser.add_argument("--state-dir", type=Path, default=DEFAULT_STATE_DIR)
     args = parser.parse_args()
-    request = urllib.request.Request(f"http://127.0.0.1:{args.port}/reset", data=b"", method="POST",
-                                     headers={"Accept": "application/json"})
-    try:
-        with urllib.request.urlopen(request, timeout=5) as response:
-            print(f"Reset via running server: {response.read().decode('utf-8')}")
-            return
-    except urllib.error.URLError as exc:
-        if not isinstance(exc.reason, ConnectionRefusedError):
-            sys.exit(f"Reset failed: {exc}")
-    for name in ("state.json", "log.jsonl"):
+    port = running_port(args.state_dir)
+    if port is not None:
+        request = urllib.request.Request(f"http://{HOST}:{port}/reset", data=b"", method="POST",
+                                         headers={"Accept": "application/json"})
+        with urllib.request.urlopen(request, timeout=10) as response:
+            print(f"Reset via the server on port {port}: {response.read().decode('utf-8')}")
+        return
+    for name in ("state.json", "log.jsonl", SERVER_MARKER):
         (args.state_dir / name).unlink(missing_ok=True)
-    print(f"No server on port {args.port}; deleted the state files. The next start begins fresh.")
+    print(f"No server uses {args.state_dir}; deleted its state files. The next start begins fresh.")
 
 
 if __name__ == "__main__":
