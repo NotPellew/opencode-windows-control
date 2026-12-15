@@ -1,0 +1,30 @@
+[project]
+name = "owc-voice"
+version = "0.1.0"
+description = "Hands-free voice companion for the opencode-windows-control desktop agent"
+license = "MIT"
+requires-python = "==3.12.*"
+dependencies = [
+    "faster-whisper==1.2.1",  # local final transcripts; also ships the Silero VAD model
+    "sounddevice==0.5.3",  # microphone capture
+    "numpy==2.3.5",  # audio buffers
+    "httpx==0.28.1",  # OpenCode REST + SSE and the Windows-MCP HTTP client
+    "vosk==0.3.45",  # streaming recognition: live partials and stop words
+    "websockets==17.4",  # opt-in remote streaming recognizer
+]
+
+[project.scripts]
+owc-voice = "owc_voice.app:main"
+
+[dependency-groups]
+dev = ["pytest==9.0.2"]
+
+[build-system]
+requires = ["hatchling==1.28.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/owc_voice"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

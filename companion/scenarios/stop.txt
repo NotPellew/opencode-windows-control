@@ -1,0 +1,37 @@
+# Stop during a longer action, three ways; then mute really stops acting on speech.
+# Round 1: pop-up Stop button (a synthetic click; Stop accepts injected clicks)
+wav ../tests/fixtures/de_lang.wav
+wait-tool 90
+wait-tool 60
+mark s1
+click stop
+check-released 3
+elapsed s1
+check-no-tools 10
+wait stopped 1
+# Round 2: spoken "Stopp"
+wav ../tests/fixtures/de_lang.wav
+wait-tool 90
+wait-tool 60
+mark s2
+wav ../tests/fixtures/de_stopp.wav
+check-released 3
+elapsed s2
+check-no-tools 10
+wait stopped 1
+# Round 3: Esc twice (synthetic presses; the app runs with --accept-injected-esc)
+wav ../tests/fixtures/de_lang.wav
+wait-tool 90
+wait-tool 60
+mark s3
+esc2
+check-released 3
+elapsed s3
+check-no-tools 10
+wait stopped 1
+# Muted: speech is not acted on
+mute
+wav ../tests/fixtures/de_gruss.wav
+check-no-tools 8
+wait stopped 1
+unmute

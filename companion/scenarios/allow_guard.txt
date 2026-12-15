@@ -1,0 +1,11 @@
+# The agent's clicks are injected: an injected click on Allow must not approve.
+fake-permission File delete: example.txt
+click allow
+sleep 0.5
+expect-pending
+click allow
+sleep 0.5
+expect-pending
+click deny
+sleep 0.5
+check-focus
