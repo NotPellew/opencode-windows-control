@@ -21,6 +21,9 @@ with any model you use in OpenCode, and asks you before anything that is hard to
   Send/Senden or Delete/Löschen, Delete or Ctrl+D in File Explorer (with the selected
   files), Enter or Delete in mail and chat apps, `Ctrl+Enter`, `Alt+F4`, `Shift+Delete`,
   drag and drop, starting executables, and any Windows-MCP tool or mode it does not know.
+  A send shows who gets the message and its text (first 80 characters), read from the
+  screen: `Send a message. To: Max Müller. Text: "Bin gleich da". (...)`. What it cannot
+  read it calls unknown (`To: recipient unknown`) instead of leaving it out.
 - Gives the desktop back to you before every confirmation and after every request,
   however it ends: Windows-MCP otherwise keeps control and swallows your keyboard.
 - Keeps other agents (build, plan) away from the desktop tools unless you opt in.
@@ -90,8 +93,11 @@ A companion app can steer the desktop agent through
 ```
 
 For that session's desktop calls: `stopped` refuses every call before it runs;
-`provisional` (the person is still speaking) refuses risky calls without asking;
-`final` asks as usual. Other sessions are not affected.
+`provisional` (the person is still speaking) runs only looking, scrolling, opening,
+navigation keys and typing into an address or search box without Enter, and refuses
+everything else without asking; `final` asks as usual. After the person approves a call,
+the plugin reads the file again and refuses the call if they said Stop or started a new
+request meanwhile. Other sessions are not affected.
 
 ## Development
 

@@ -8,11 +8,16 @@
 //
 // For that session's desktop calls:
 // - stopped: every call is refused, before it runs.
-// - provisional: risky calls are refused without asking; the full request may change them.
+// - provisional: only calls on an allow-list run (looking, scrolling, opening,
+//   navigation keys, typing into an address or search box without Enter); every
+//   other call is refused without asking, because the full request may change it.
 // - final: risky calls ask the person, as without the companion.
+// In every mode, a call the rules refuse outright (a Delete with no file selected) is refused.
 // A session not named in the file is used by hand and gets the normal flow.
+// After the person approves a call, the state is read again: a Stop or a new
+// request in the meantime refuses the call (see `stillCurrent`).
 
-import type { Verdict } from "./risk.ts"
+import { normalizeShortcut, targetElement, typesEnter, type Screen, type Verdict } from "./risk.ts"
 
 export type CompanionMode = "provisional" | "final" | "stopped"
 
@@ -32,6 +37,49 @@ export const STOPPED_REASON =
   "The person stopped this request. Do not continue and do not retry; wait for their next request."
 export const PROVISIONAL_REASON =
   "The person is still speaking, so this step must wait for the full request. Do not try it another way; continue with safe steps or wait."
+export const CHANGED_REASON =
+  "The person stopped or changed the request while this step waited for approval, so it did not run. Wait for their next request."
+
+// Keys that only move focus, scroll or switch windows and tabs.
+const NAVIGATION_KEYS = new Set([
+  "tab", "shift+tab", "up", "down", "left", "right", "escape", "alt+tab", "alt+shift+tab", "ctrl+l", "ctrl+t",
+  "ctrl+tab", "ctrl+shift+tab", "pageup", "pagedown", "home", "end",
+])
+
+// An address bar or search box: typing there without Enter changes nothing.
+const ADDRESS_OR_SEARCH = /adress|address|such|search|url/i
+
+/**
+ * Whether a desktop call may run while the request is provisional. Only calls that
+ * look, move, open or navigate; nothing that types into documents, presses Enter,
+ * clicks, saves or changes the clipboard.
+ */
+export function allowedWhileProvisional(tool: string, input: Record<string, unknown>, screen: Screen): boolean {
+  switch (tool.toLowerCase()) {
+    case "snapshot":
+    case "screenshot":
+      return !input.save_path
+    case "wait":
+    case "waitfor":
+    case "scroll":
+    case "open":
+    case "controlstatus":
+      return true
+    case "move":
+      return input.drag !== true && String(input.drag).toLowerCase() !== "true"
+    case "app":
+      return ["launch", "switch"].includes(String(input.mode ?? "launch"))
+    case "shortcut":
+      return NAVIGATION_KEYS.has(normalizeShortcut(String(input.shortcut ?? "")))
+    case "type": {
+      if (typesEnter(input) || input.clear === true) return false
+      const into = targetElement(input, screen)
+      return into !== undefined && ADDRESS_OR_SEARCH.test(into.name)
+    }
+    default:
+      return false
+  }
+}
 
 const MODES: readonly string[] = ["provisional", "final", "stopped"]
 
@@ -55,15 +103,33 @@ export function parseCompanionState(text: string): CompanionState | undefined {
   }
 }
 
-export function gate(state: CompanionState | undefined, sessionID: string, verdict: Verdict): Gate {
-  const normal: Gate = verdict.risky ? { kind: "ask", summary: verdict.summary } : { kind: "run" }
+/** `provisionalOk`: what `allowedWhileProvisional` says about this call. */
+export function gate(state: CompanionState | undefined, sessionID: string, verdict: Verdict, provisionalOk: boolean): Gate {
+  const normal: Gate = !verdict.risky
+    ? { kind: "run" }
+    : "refuse" in verdict
+      ? { kind: "refuse", reason: verdict.refuse }
+      : { kind: "ask", summary: verdict.summary }
   if (state === undefined || state.sessionID !== sessionID) return normal
   switch (state.mode) {
     case "stopped":
       return { kind: "refuse", reason: STOPPED_REASON }
     case "provisional":
-      return verdict.risky ? { kind: "refuse", reason: PROVISIONAL_REASON } : { kind: "run" }
+      return provisionalOk && !verdict.risky ? { kind: "run" } : { kind: "refuse", reason: PROVISIONAL_REASON }
     case "final":
       return normal
   }
+}
+
+/**
+ * After the person approved a call: may it still run? Not if the companion has
+ * since stopped this session or moved on to another run of it.
+ */
+export function stillCurrent(before: CompanionState | undefined, after: CompanionState | undefined, sessionID: string): boolean {
+  const mine = (s: CompanionState | undefined) => (s?.sessionID === sessionID ? s : undefined)
+  const was = mine(before)
+  const now = mine(after)
+  if (now?.mode === "stopped") return false
+  if (was === undefined) return true
+  return now !== undefined && now.run === was.run
 }

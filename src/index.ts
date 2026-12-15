@@ -6,7 +6,7 @@
 import { appendFileSync, existsSync, readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { assess, dependsOnScreen, NO_SCREEN, parseSnapshot, type Screen } from "./risk.ts"
-import { gate, parseCompanionState, type CompanionState } from "./gate.ts"
+import { allowedWhileProvisional, CHANGED_REASON, gate, parseCompanionState, stillCurrent, type CompanionState } from "./gate.ts"
 import { compactView, openedWindow, windowList } from "./view.ts"
 import { planOpen } from "./open.ts"
 import { DESKTOP_PROMPT } from "./prompt.ts"
@@ -407,8 +407,11 @@ export default {
       const tool = event.tool.slice(prefix.length)
       const input = (event.input ?? {}) as Record<string, unknown>
       const s = state(event.sessionID, event.agent, event.messageID)
+      const companion = readCompanionState(statePath)
+      const provisional = companion?.sessionID === event.sessionID && companion.mode === "provisional"
       // Decide on what is on screen now, not on what the model last looked at.
-      if (s.stale && dependsOnScreen(tool, input) && readCompanionState(statePath)?.mode !== "stopped") {
+      const needsScreen = dependsOnScreen(tool, input) || (provisional && tool === "Type")
+      if (s.stale && needsScreen && companion?.mode !== "stopped") {
         try {
           const screen = parseSnapshot(snapshotOf(await call("Snapshot", { use_vision: false }, event.sessionID, s)))
           if (screen.elements.length > 0) {
@@ -416,10 +419,13 @@ export default {
             s.stale = false
           }
         } catch {
-          // Decide on the older Snapshot; a click with none at all asks.
+          // Decided below as with no Snapshot.
         }
       }
-      const decision = gate(readCompanionState(statePath), event.sessionID, assess(tool, input, s.screen))
+      // A screen that may have changed since it was read tells nothing about this call:
+      // a click there asks, and a Delete is refused because the selection is unknown.
+      const screen = s.stale && needsScreen ? NO_SCREEN : s.screen
+      const decision = gate(companion, event.sessionID, assess(tool, input, screen), allowedWhileProvisional(tool, input, screen))
       if (decision.kind === "run") return
       // The person must be able to answer, or has stopped: give the desktop back.
       await release(event.sessionID, decision.kind === "ask" ? "before-confirmation" : "refused")
@@ -436,6 +442,11 @@ export default {
         resources: [decision.summary],
         save: [decision.summary],
       })
+      // The person may have said Stop, or started a new request, while the prompt waited.
+      if (!stillCurrent(companion, readCompanionState(statePath), event.sessionID)) {
+        debug({ event: "gate", sessionID: event.sessionID, tool, decision: { kind: "refuse", reason: "changed after approval" } })
+        throw new Error(CHANGED_REASON)
+      }
     })
 
     return async () => {
