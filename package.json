@@ -1,0 +1,14 @@
+{
+  "name": "opencode-windows-control",
+  "version": "0.1.0",
+  "description": "OpenCode plugin: a desktop agent that operates Windows through Windows-MCP, asking before risky actions",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": ["src"],
+  "scripts": {
+    "test": "bun test"
+  }
+}
