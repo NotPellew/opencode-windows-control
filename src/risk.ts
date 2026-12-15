@@ -91,6 +91,10 @@ const MESSAGING_WINDOW = /teams|outlook|slack|whatsapp|signal|telegram|discord|t
 // Fields where Enter usually sends what was typed, in any app or web page.
 const MESSAGE_FIELD = /nachricht|message|compose|antwort|reply|\bchat\b|kommentar|comment/i
 
+// Terminals, where Enter runs whatever was typed: Windows Terminal shows the tab's title.
+const TERMINAL_WINDOW =
+  /^(administrator: )?(windows powershell|powershell|developer powershell|developer command prompt|eingabeaufforderung|command prompt|azure cloud shell)(?=$|\s)|\\(cmd|powershell|pwsh)\.exe$|^mingw(32|64):|^(ubuntu|debian|kali|opensuse|wsl)\b|^windows terminal$/i
+
 // Windows where Delete deletes files: File Explorer and the desktop itself.
 const FILE_WINDOW = /datei-explorer|file explorer|program manager/i
 
@@ -403,6 +407,14 @@ const GENERIC_TITLE_PART =
   /^(chats?|microsoft ?teams|teams|slack|discord|whatsapp|signal|telegram|microsoft ?edge|google chrome|mozilla firefox|\[?inprivate\]?|.+ und \d+ weitere seiten?|.+ and \d+ more pages?)$/i
 const MESSAGE_PREVIEW = 80
 
+// Search and address boxes: Enter there searches or navigates; it sends nothing.
+const SEARCH_FIELD = /(?<![\p{L}])(such|suche|suchen|durchsuchen|search|filter|find|finden|adress|address|url)/iu
+
+/** A search, filter or address box, unless its name addresses someone ("Nachricht an …"). */
+export function isSearchField(e: Element): boolean {
+  return SEARCH_FIELD.test(e.name) && !ADDRESSED_FIELD.test(e.name)
+}
+
 function isMessageField(e: Element): boolean {
   return TEXT_FIELD.test(e.type) && MESSAGE_FIELD.test(e.name)
 }
@@ -461,6 +473,22 @@ function clickVerdict(t: Target, screen: Screen, verb: string): Verdict {
   return risky(outgoing(screen, button.window, field, field?.value, why))
 }
 
+// Keys that press the focused button or link, the same as clicking it.
+const ACTIVATE_KEYS = new Set(["space", "enter"])
+
+// The element with keyboard focus: the focused window's, else the only focused one.
+function focusedElement(screen: Screen): Element | undefined {
+  const focused = screen.elements.filter((e) => e.focused)
+  return focused.find((e) => e.window === screen.focused) ?? (focused.length === 1 ? focused[0] : undefined)
+}
+
+// Type and MultiEdit click where they type first: a target that is a risky button,
+// or an unlisted spot next to one, is judged as a click there.
+function clickBeforeTyping(t: Target, screen: Screen): Verdict {
+  const hitsRisky = t.kind === "element" ? riskyElement(t.element) : t.kind === "point" && nearestRisky(screen, t.loc) !== undefined
+  return hitsRisky ? clickVerdict(t, screen, "Click (to type)") : SAFE
+}
+
 /**
  * Whether the verdict on this call depends on what is on screen now, so the caller
  * should take a fresh Snapshot first when the screen may have changed since the last.
@@ -472,10 +500,12 @@ export function dependsOnScreen(tool: string, input: Record<string, unknown>): b
       return true
     case "shortcut": {
       const keys = normalizeShortcut(String(input.shortcut ?? ""))
-      return FILE_WINDOW_SHORTCUTS.has(keys) || MESSAGING_SHORTCUTS.has(keys)
+      return FILE_WINDOW_SHORTCUTS.has(keys) || MESSAGING_SHORTCUTS.has(keys) || ACTIVATE_KEYS.has(keys)
     }
     case "type":
-      return enters(input)
+      return enters(input) || input.loc !== undefined || input.label !== undefined
+    case "multiedit":
+      return true
     default:
       return false
   }
@@ -535,10 +565,14 @@ export function assess(tool: string, input: Record<string, unknown>, screen: Scr
       if (deletes && FILE_WINDOW.test(focused)) return fileDeletion(screen, focused, `Press ${keys}`, deletes)
       const why = RISKY_SHORTCUTS.get(keys)
       if (why) return risky(`Press ${keys} (${why})`)
+      if (keys === "enter" && TERMINAL_WINDOW.test(focused)) return risky(`Press enter in "${focused}" (runs the typed command)`)
+      const pressed = ACTIVATE_KEYS.has(keys) ? focusedElement(screen) : undefined
+      if (pressed && riskyElement(pressed)) return clickVerdict({ kind: "element", element: pressed }, screen, `Press ${keys} on`)
       const inChat = MESSAGING_WINDOW.test(focused) ? MESSAGING_SHORTCUTS.get(keys) : undefined
       if (inChat === undefined) return SAFE
       if (keys !== "enter") return risky(`Press ${keys} in "${focused}" (${inChat})`)
       const field = messageFieldIn(screen, focused)
+      if (field !== undefined && isSearchField(field)) return SAFE
       return risky(outgoing(screen, focused, field, field?.value, `Press enter in "${focused}"`))
     }
     case "click": {
@@ -568,13 +602,19 @@ export function assess(tool: string, input: Record<string, unknown>, screen: Scr
     }
     case "type": {
       const text = String(input.text ?? "")
-      if (!enters(input)) return SAFE
       const t = target(input.loc, input.label, screen)
+      const click = clickBeforeTyping(t, screen)
+      if (click.risky) return click
+      if (!enters(input)) return SAFE
       const into = t.kind === "element" ? t.element.window : (screen.focused ?? "")
       const where = t.kind === "element" ? ` into ${describe(t.element)}` : into ? ` into "${into}"` : ""
       const how = `Type "${text}" and press Enter${where}`
+      if (TERMINAL_WINDOW.test(into)) return risky(`Run the command "${text.replace(/[\r\n]+$/, "")}" in "${into}"`)
       const field = t.kind === "element" ? t.element : t.kind === "none" ? messageFieldIn(screen, into) : undefined
-      if (MESSAGING_WINDOW.test(into) || (field !== undefined && MESSAGE_FIELD.test(field.name))) {
+      const sends = field === undefined
+        ? MESSAGING_WINDOW.test(into)
+        : !isSearchField(field) && (MESSAGING_WINDOW.test(into) || MESSAGE_FIELD.test(field.name))
+      if (sends) {
         // Type adds to what the field holds unless told to clear it first.
         const typed = text.replace(/[\r\n]+$/, "")
         const before = asBool(input.clear) ? "" : field?.value
@@ -583,9 +623,18 @@ export function assess(tool: string, input: Record<string, unknown>, screen: Scr
       }
       return riskyWord(text) ? risky(how) : SAFE
     }
-    case "multiedit":
-      // Types into several fields without pressing Enter.
+    case "multiedit": {
+      // Clicks each field, then types without pressing Enter.
+      const targets = [
+        ...asList(input.locs).map((item) => target(asList(item).slice(0, 2), undefined, screen)),
+        ...asList(input.labels).map((item) => target(undefined, asList(item)[0], screen)),
+      ]
+      for (const t of targets) {
+        const click = clickBeforeTyping(t, screen)
+        if (click.risky) return click
+      }
       return SAFE
+    }
     default:
       return risky(`Run ${tool}, a desktop tool these safety rules do not know`)
   }

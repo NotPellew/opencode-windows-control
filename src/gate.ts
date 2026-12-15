@@ -17,7 +17,7 @@
 // After the person approves a call, the state is read again: a Stop or a new
 // request in the meantime refuses the call (see `stillCurrent`).
 
-import { normalizeShortcut, targetElement, typesEnter, type Screen, type Verdict } from "./risk.ts"
+import { isSearchField, normalizeShortcut, targetElement, typesEnter, type Screen, type Verdict } from "./risk.ts"
 
 export type CompanionMode = "provisional" | "final" | "stopped"
 
@@ -40,14 +40,32 @@ export const PROVISIONAL_REASON =
 export const CHANGED_REASON =
   "The person stopped or changed the request while this step waited for approval, so it did not run. Wait for their next request."
 
+export const DECLINED_REASON =
+  "The person declined a step of this request, so nothing more is done on the desktop until they answer. Stop and ask them what to do; do not try another way."
+
+/**
+ * Calls that only look. After the person declined a step, only these run until
+ * their next message: a decline ends the request, it is not an obstacle to route around.
+ */
+export function looksOnly(tool: string, input: Record<string, unknown>): boolean {
+  switch (tool.toLowerCase()) {
+    case "snapshot":
+    case "screenshot":
+      return !input.save_path
+    case "wait":
+    case "waitfor":
+    case "controlstatus":
+      return true
+    default:
+      return false
+  }
+}
+
 // Keys that only move focus, scroll or switch windows and tabs.
 const NAVIGATION_KEYS = new Set([
   "tab", "shift+tab", "up", "down", "left", "right", "escape", "alt+tab", "alt+shift+tab", "ctrl+l", "ctrl+t",
   "ctrl+tab", "ctrl+shift+tab", "pageup", "pagedown", "home", "end",
 ])
-
-// An address bar or search box: typing there without Enter changes nothing.
-const ADDRESS_OR_SEARCH = /adress|address|such|search|url/i
 
 /**
  * Whether a desktop call may run while the request is provisional. Only calls that
@@ -74,7 +92,8 @@ export function allowedWhileProvisional(tool: string, input: Record<string, unkn
     case "type": {
       if (typesEnter(input) || input.clear === true) return false
       const into = targetElement(input, screen)
-      return into !== undefined && ADDRESS_OR_SEARCH.test(into.name)
+      // An address bar or search box: typing there without Enter changes nothing.
+      return into !== undefined && isSearchField(into)
     }
     default:
       return false

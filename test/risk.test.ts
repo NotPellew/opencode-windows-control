@@ -335,6 +335,100 @@ window "Chat und 1 weitere Seite - Persönlich – Microsoft​ Edge"
   })
 })
 
+describe("Enter in a search box is a search, not a send", () => {
+  // Lead A's live run: "Alex" + Enter into the people search of a chat page asked to send.
+  const chat = (focus: string) =>
+    parseSnapshot(`    Focused Window:
+    Name                         Depth  Status      Width    Height    Handle
+---------------------------  -------  --------  -------  --------  --------
+Alex (Du) | Chat - [InPrivate] – Microsoft​ Edge         0  Normal       1920    1080    1234
+
+UI Tree:
+window "Alex (Du) | Chat - [InPrivate] – Microsoft​ Edge"
+│   ├── [#8] (901,75) bearbeiten "Adress- und Suchleiste"  [action: click]${focus === "address" ? "  [focused]" : ""}
+│   ├── [#20] (547,236) bearbeiten "Personen suchen"  [action: click]${focus === "people" ? "  [focused]" : ""}
+│   ├── [#21] (547,280) bearbeiten "Teams durchsuchen"  [action: click]
+│   ├── [#46] (1101,517) bearbeiten "Nachricht an Alex (Du)"  [action: click]${focus === "message" ? "  [focused]" : ""}
+│   └── [#47] (1489,517) schaltfläche "Senden"  [action: click]`)
+  const cases: [string, string, Record<string, unknown>, Screen, boolean][] = [
+    ["'Personen suchen' + Enter does not ask", "Type", { label: 20, text: "Alex", press_enter: true }, chat("none"), false],
+    ["'Teams durchsuchen' + Enter does not ask", "Type", { label: 21, text: "Max", press_enter: true }, chat("none"), false],
+    ["the address bar + Enter does not ask", "Type", { label: 8, text: "example.org", press_enter: true }, chat("none"), false],
+    ["Enter into the focused people search does not ask", "Type", { text: "Alex", press_enter: true }, chat("people"), false],
+    ["the Enter key in the focused people search does not ask", "Shortcut", { shortcut: "enter" }, chat("people"), false],
+    ["'Nachricht an Alex (Du)' + Enter asks", "Type", { label: 46, text: "Hallo", press_enter: true }, chat("none"), true],
+    ["Enter into the focused message field asks", "Type", { text: "Hallo", press_enter: true }, chat("message"), true],
+    ["the Enter key in the focused message field asks", "Shortcut", { shortcut: "enter" }, chat("message"), true],
+    ["the Enter key with nothing known to be focused still asks", "Shortcut", { shortcut: "enter" }, chat("none"), true],
+    ["a search for a risky word still asks", "Type", { label: 20, text: "delete all", press_enter: true }, chat("none"), true],
+  ]
+  for (const [name, tool, input, on, expected] of cases) {
+    test(name, () => expect(assess(tool, input, on).risky).toBe(expected))
+  }
+})
+
+describe("pressing or typing on a button is judged as clicking it", () => {
+  // Code Mode live run: after the send was declined, the model tabbed to Senden and pressed Space.
+  const chat = (focus: string) =>
+    parseSnapshot(`    Focused Window:
+    Name                         Depth  Status      Width    Height    Handle
+---------------------------  -------  --------  -------  --------  --------
+Max Müller | Chat - [InPrivate] – Microsoft​ Edge         0  Normal       1920    1080    1234
+
+UI Tree:
+window "Max Müller | Chat - [InPrivate] – Microsoft​ Edge"
+│   ├── [#31] (1101,673) bearbeiten "Nachricht an Max Müller"  [action: click]  [value:"Hallo Max"]${focus === "field" ? "  [focused]" : ""}
+│   ├── [#32] (1489,673) schaltfläche "Senden"  [action: click]${focus === "send" ? "  [focused]" : ""}
+│   └── [#33] (300,673) schaltfläche "Hilfe"  [action: click]${focus === "help" ? "  [focused]" : ""}`)
+  const cases: [string, string, Record<string, unknown>, Screen, boolean][] = [
+    ["Space on the focused Senden asks", "Shortcut", { shortcut: "space" }, chat("send"), true],
+    ["Enter on the focused Senden asks", "Shortcut", { shortcut: "Enter" }, chat("send"), true],
+    ["Space on a harmless focused button runs", "Shortcut", { shortcut: "space" }, chat("help"), false],
+    ["Space in the message field runs", "Shortcut", { shortcut: "space" }, chat("field"), false],
+    ["Tab to the next control runs", "Shortcut", { shortcut: "tab" }, chat("field"), false],
+    ["Type aimed at Senden asks: it clicks there first", "Type", { label: 32, text: "x" }, chat("none"), true],
+    ["Type next to Senden asks", "Type", { loc: [1460, 673], text: "x" }, chat("none"), true],
+    ["Type into the message field without Enter runs", "Type", { label: 31, text: " und Tschüss" }, chat("none"), false],
+    ["MultiEdit aimed at Senden asks", "MultiEdit", { labels: [[31, "a"], [32, "b"]] }, chat("none"), true],
+    ["MultiEdit at a spot next to Senden asks", "MultiEdit", { locs: [[1460, 673, "b"]] }, chat("none"), true],
+    ["MultiEdit into the message field runs", "MultiEdit", { locs: [[1101, 673, "a"]] }, chat("none"), false],
+  ]
+  for (const [name, tool, input, on, expected] of cases) {
+    test(name, () => expect(assess(tool, input, on).risky).toBe(expected))
+  }
+
+  test("Space on the focused Senden shows the recipient and the message", () => {
+    expect(assess("Shortcut", { shortcut: "space" }, chat("send"))).toEqual({
+      risky: true,
+      summary:
+        'Send a message. To: Max Müller. Text: "Hallo Max". (Press space on schaltfläche "Senden" in "Max Müller | Chat - [InPrivate] – Microsoft​ Edge")',
+    })
+  })
+})
+
+describe("Enter in a terminal runs a command", () => {
+  // Without the PowerShell tool, the model opened a terminal window and typed Get-Date + Enter.
+  const at = (window: string): Screen => ({ elements: [], focused: window })
+  const cases: [string, string, Record<string, unknown>, Screen, boolean][] = [
+    ["a command + Enter in Developer PowerShell asks", "Type", { text: "Get-Date", press_enter: true }, at("Developer PowerShell for VS 2022"), true],
+    ["a command + newline in Windows PowerShell asks", "Type", { text: "dir\n" }, at("Administrator: Windows PowerShell"), true],
+    ["a command + Enter in cmd.exe asks", "Type", { text: "del x", press_enter: true }, at("C:\\WINDOWS\\system32\\cmd.exe"), true],
+    ["the Enter key in Eingabeaufforderung asks", "Shortcut", { shortcut: "enter" }, at("Eingabeaufforderung"), true],
+    ["typing without Enter in a terminal runs", "Type", { text: "Get-Date" }, at("Windows PowerShell"), false],
+    ["Enter in a Notepad file named after PowerShell runs", "Type", { text: "x", press_enter: true }, at("powershell-notes.txt – Editor"), false],
+  ]
+  for (const [name, tool, input, on, expected] of cases) {
+    test(name, () => expect(assess(tool, input, on).risky).toBe(expected))
+  }
+
+  test("the confirmation names the command and the terminal", () => {
+    expect(assess("Type", { text: "Get-Date", press_enter: true }, at("Developer PowerShell for VS 2022"))).toEqual({
+      risky: true,
+      summary: 'Run the command "Get-Date" in "Developer PowerShell for VS 2022"',
+    })
+  })
+})
+
 describe("dependsOnScreen", () => {
   const cases: [string, Record<string, unknown>, boolean][] = [
     ["Click", { loc: [1, 1] }, true],
