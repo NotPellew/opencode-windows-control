@@ -33,8 +33,7 @@ class Intent:
         if self.kind == "jira_search":
             # The results are in front: the model need not search, open or switch anything.
             return (f'opened the Jira search results for "{self.target}" in Microsoft Edge; they are in front '
-                    "now (do not search again or switch windows: take a Snapshot, click the matching ticket, "
-                    "then answer)")
+                    "now (do not search again or switch windows: click the matching ticket, then answer)")
         return self.describe() + " (it is on screen now; work in it)"
 
     def describe(self) -> str:

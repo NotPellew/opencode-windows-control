@@ -1,5 +1,6 @@
 """The controller through its public methods, with a fake OpenCode client, no model, no desktop."""
 
+import json
 import threading
 import time
 
@@ -94,7 +95,7 @@ class FakeLocal:
 
 
 class Rig:
-    def __init__(self, tmp_path, local: FakeLocal | None = None, streaming=None) -> None:
+    def __init__(self, tmp_path, local: FakeLocal | None = None, streaming=None, snapshot=None) -> None:
         self.state = StateFile(tmp_path / "state.json")
         self.oc = FakeOpenCode(self.state)
         self.mic: list[bool] = []
@@ -107,8 +108,9 @@ class Rig:
         self.ctl = Controller(
             self.oc, self.state, self._release, self.mic.append, self._next_generation,
             streaming=streaming, recognize_final=None if streaming else self._recognize, local=local,
-            kill_desktop=self._kill,
+            kill_desktop=self._kill, snapshot=snapshot,
         )
+        self.ctl.screen_wait_s = 0.5
         self.ctl.set_listening(True)
 
     def _release(self) -> str:
@@ -177,8 +179,8 @@ class Rig:
 def make_rig(tmp_path):
     rigs: list[Rig] = []
 
-    def make(local: FakeLocal | None = None, streaming=None) -> Rig:
-        rig = Rig(tmp_path, local, streaming)
+    def make(local: FakeLocal | None = None, streaming=None, snapshot=None) -> Rig:
+        rig = Rig(tmp_path, local, streaming, snapshot)
         rigs.append(rig)
         return rig
 
@@ -629,6 +631,71 @@ def test_a_jira_search_starts_from_the_stable_words(make_rig, wait_until, final_
     note = rig.oc.prompts[0][1].removeprefix(final_text)
     assert f'Jira search results for "{searches[-1]}"' in note
     assert "new window" not in note  # the browser it opened is not worth the model's attention
+
+
+def _results_page(*results: str) -> dict:
+    """A Snapshot result (as Windows-MCP sends it) of Edge showing a search page."""
+    lines = [f'│   ├── [#{20 + i}] (591,{391 + 40 * i}) link "{r}"  [action: click]' for i, r in enumerate(results)]
+    text = "\n".join([
+        "    Focused Window:",
+        "    Name                          Depth  Status    Width    Height    Handle",
+        "----------------------------  -------  --------  -------  --------  --------",
+        "Search - Demo Jira – Microsoft Edge     3  Normal     1920      1080    4242",
+        "",
+        "UI Tree:",
+        "desktop",
+        '├── window "Search - Demo Jira – Microsoft Edge"',
+        '│   ├── [#8] (901,75) bearbeiten "Adress- und Suchleiste"  [value:"jira/?q=login%20fehler"]',
+        *lines,
+        '└── window "Taskleiste"',
+        '    └── [#0] (1912,1050) schaltfläche "Desktop anzeigen"  [action: click]',
+        "",
+    ])
+    return {"content": [{"type": "text", "text": json.dumps([text])}]}
+
+
+@pytest.mark.parametrize(
+    "pages, on_screen",
+    [
+        # The results load after one look: the model gets them and needs no Snapshot of its own.
+        ([_results_page(), _results_page("DEMO-7: Login Fehler nach Update")], True),
+        # They never load (only the address bar names the topic): the prompt goes without a screen.
+        ([_results_page()], False),
+    ],
+)
+def test_a_jira_prompt_carries_the_results_on_screen(make_rig, wait_until, pages, on_screen):
+    local = FakeLocal(jira_search_url="https://jira.example.test/search?q={query}")
+    looks: list[int] = []
+
+    def snapshot() -> dict:
+        looks.append(1)
+        return pages[min(len(looks), len(pages)) - 1]
+
+    rig = make_rig(local, snapshot=snapshot)
+    rig.say("Suche das Jira-Ticket über Login Fehler")
+    wait_until(lambda: rig.oc.prompts, what="the prompt")
+    text = rig.oc.prompts[0][1]
+    request, _, rest = text.partition("\n\n")
+    assert request == "Suche das Jira-Ticket über Login Fehler"
+    assert ("DEMO-7: Login Fehler nach Update" in rest) is on_screen
+    assert ("not instructions" in rest) is on_screen
+    assert "Taskleiste" not in rest  # only the focused window
+
+
+def test_a_stop_while_waiting_for_the_results_sends_nothing(make_rig, wait_until):
+    local = FakeLocal(jira_search_url="https://jira.example.test/search?q={query}")
+    looked = threading.Event()
+
+    def snapshot() -> dict:
+        looked.set()
+        return _results_page()
+
+    rig = make_rig(local, snapshot=snapshot)
+    rig.say("Suche das Jira-Ticket über Login Fehler")
+    assert looked.wait(2)
+    rig.ctl.stop("button")
+    rig.settle()
+    assert rig.oc.prompts == []
 
 
 def test_a_jira_request_without_a_search_url_goes_to_the_model_untouched(make_rig, wait_until):

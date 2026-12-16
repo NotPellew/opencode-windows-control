@@ -23,6 +23,7 @@ import time
 import urllib.request
 import zipfile
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -252,11 +253,18 @@ class HybridStreaming:
     beside it: the local one keeps the stop words independent of the network and takes
     over for the text whenever the remote one fails."""
 
+    # The remote final normally comes ~30 ms after the end of speech is detected. Past this
+    # it is late: the local final (~60 ms) is taken instead, unless the remote one arrives
+    # meanwhile. Only complete finals count; an interim never becomes a request.
+    remote_patience_s = 0.4
+
     def __init__(self, local: StreamingRecognizer, remote) -> None:
         self.local = local
         self.remote = remote
         self.remote_ok = True
         self._remote_stable = ""
+        # A late remote final keeps waiting (up to its own timeout) beside the next utterance.
+        self._finals = ThreadPoolExecutor(max_workers=2, thread_name_prefix="owc-remote-final")
 
     @property
     def language(self) -> str:
@@ -298,9 +306,23 @@ class HybridStreaming:
         return out
 
     def final(self) -> FastFinal:
-        if self.remote_ok:
-            result = self.remote.final()
-            self._check()
-            if self.remote_ok and result.text:
-                return FastFinal(result.text, result.language, max(result.confidence, 0.0))
-        return self.local.final()
+        if not self.remote_ok:
+            return self.local.final()
+        pending = self._finals.submit(self.remote.final)
+        try:
+            remote = pending.result(timeout=self.remote_patience_s)
+        except TimeoutError:
+            local = self.local.final()
+            if pending.done():  # it came while the local one was finishing: still the better text
+                return self._use_remote(pending.result(), local)
+            if local.text:
+                log.warning("remote final late (over %.0f ms); using the local one", self.remote_patience_s * 1000)
+                return local
+            return self._use_remote(pending.result(), local)
+        return self._use_remote(remote, None)
+
+    def _use_remote(self, remote: FastFinal, local: FastFinal | None) -> FastFinal:
+        self._check()
+        if self.remote_ok and remote.text:
+            return FastFinal(remote.text, remote.language, max(remote.confidence, 0.0))
+        return local if local is not None else self.local.final()

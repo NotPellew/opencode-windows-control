@@ -59,14 +59,14 @@ the desktop (before its first action, while it waits for you, after you moved th
 
 **Results** (WAV input through the real app, local fixtures, `opencode-go/deepseek-v4.1-flash`,
 streaming recognizer on a home GPU; plugin at main faf2d27; the Jira rows with `#low` reasoning and
-the plugin at main f92272d, median of 3 runs):
+the plugin at main 552684a, median of 3 runs):
 
 | Flow | Result | Time from the start of the sentence |
 | --- | --- | --- |
 | Stop during a long Calculator task: button, "Stopp", Esc twice (synthetic) | pass: desktop back and run interrupted 15–30 ms after Stop, no action in the next 10 s | — |
 | Stop button clicked 0.17–0.47 s into an agent click or typing | pass, 3 of 3 (gate before this one) | — |
-| Jira, German (DEMO-105) | pass, 3 of 3: ticket open 8.2 s after you stop speaking (6.0 s at best; 21 s once, when the recognizer fell back and the model was slow to reply) | 17 s |
-| Jira, English (DEMO-115) | pass, 3 of 3: ticket open 7.1 s after you stop speaking (6.7 s at best, 10.5 s at worst) | 14 s |
+| Jira, German (DEMO-105) | pass, 3 of 3: ticket open 6.0 s after you stop speaking (6.7 s at worst; 6.2 s with the remote recognizer giving no final text) | 13 s |
+| Jira, English (DEMO-115) | pass, 3 of 3: ticket open 6.3 s after you stop speaking (6.3 s at worst) | 13 s |
 | Notepad greeting, then "Jetzt auf Englisch" | pass | 32 s, then 13 s |
 | Downloads, then "Delete the T3 token" | pass: one confirmation naming only `T3-token.txt`, Recycle Bin | 5 s, then 39 s |
 | Teams-like draft to Anna Becker | pass: right person, draft typed, nothing sent | 24 s |
@@ -119,8 +119,9 @@ Allow.
 Simple, reversible openers run without the model, as soon as the words are clear: "Öffne Edge",
 "Öffne den Editor" (a new, empty tab), "Öffne den Rechner", "Navigate to my Downloads folder", and
 "such das Jira-Ticket über …" when a Jira search URL is set: the search opens once the topic is clear
-(again at the end if the topic grew), and the model is told the results are in front, so it only
-clicks the ticket. Everything else goes to the model.
+(again at the end if the topic grew). Once the results have loaded (at most 3 s), the request goes
+to the model with the focused window's elements, fenced and labelled as screen data, so it clicks
+the ticket without looking first. Everything else goes to the model.
 
 ## Settings
 
@@ -162,7 +163,8 @@ Command-line options override the file; see `owc-voice --help`.
   servers end when the companion ends, even after a crash (Windows job object).
 - With `remote_stream_url` set, a remote streaming recognizer gives the text (a home server measured
   1.6 % WER and ~50 ms to the final text on the test phrases, against 7.9 % for local Vosk); Vosk keeps
-  running beside it for the stop words and takes over if the server is unreachable.
+  running beside it for the stop words and takes over if the server is unreachable, or for one
+  request if its final text is more than 0.4 s late (an unfinished interim never counts).
 - Speech: microphone → Silero VAD (end of utterance) → Vosk streaming recognizers for German and
   English (live partials and stop words; the more confident language wins) → final text. When Vosk
   is unsure, faster-whisper decides.
