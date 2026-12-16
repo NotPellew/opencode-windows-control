@@ -72,6 +72,8 @@ Moving the mouse and `Ctrl+Alt+Shift+Backspace` still take control back at once.
       "steps": 60,                  // most model steps per request
       "compact": true,              // short Snapshots, screen after each action, windows_Open
       "codemode": false,            // offer the desktop tools through Code Mode instead
+      // Sites the agent searches by opening the results page directly ({query} = the words):
+      "searches": { "Jira": "https://jira.example.org/issues/?jql=text~%22{query}%22" },
       // Drive another machine's Windows-MCP instead of starting one locally:
       // "url": "http://100.x.y.z:8765/mcp",
       // "headers": { "Authorization": "Bearer {env:WINDOWS_MCP_KEY}" }
@@ -83,7 +85,13 @@ Moving the mouse and `Ctrl+Alt+Shift+Backspace` still take control back at once.
 By default Windows-MCP starts without `Registry`, `Process`, `Notification`,
 `DisplayInventory`, `MultiEdit`, `Scrape`, `PowerShell` and `FileSystem`, so the agent
 finds files on screen and your first confirmation is about the real action. Set
-`"environment": { "WINDOWS_MCP_EXCLUDE_TOOLS": "" }` to get them back.
+`"environment": { "WINDOWS_MCP_EXCLUDE_TOOLS": "" }` to get them back. The agent is also
+denied those tools by name, so this holds when Windows-MCP runs elsewhere (`url`).
+
+`searches` is the fast path for "find the ticket about …": one `windows_Open` with the
+site and the person's words opens the results, instead of opening the site and typing
+into its search box. With `opencode-go/deepseek-v4.1-flash#low` (less reasoning per
+step) the demo Jira ticket was open 9.6-16.8 s after the request (3 runs).
 
 ## Voice companion
 

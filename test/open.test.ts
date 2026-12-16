@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { planOpen } from "../src/open.ts"
+import { planOpen, searchUrl } from "../src/open.ts"
+import { desktopPrompt } from "../src/prompt.ts"
 
 const EDGE = "C:/Edge/msedge.exe"
 const folders = new Set(["C:\\Temp\\eval"])
@@ -33,4 +34,39 @@ describe("planOpen", () => {
       else expect(p).toMatchObject({ ok: true, program, args })
     })
   }
+})
+
+describe("searchUrl", () => {
+  const searches = { Jira: "https://jira.example.org/issues/?jql=text~%22{query}%22", Wiki: "ftp://wiki.example.org/{query}" }
+  test("opens a configured site's results with the words encoded", () => {
+    expect(searchUrl("jira", "Drucker leere Seiten", searches)).toEqual({
+      ok: true,
+      url: "https://jira.example.org/issues/?jql=text~%22Drucker%20leere%20Seiten%22",
+    })
+  })
+  test("characters that would change the address are encoded", () => {
+    expect(searchUrl("Jira", "a&b=c#d", searches)).toEqual({ ok: true, url: "https://jira.example.org/issues/?jql=text~%22a%26b%3Dc%23d%22" })
+  })
+  test("an unknown site is refused, naming the configured ones", () => {
+    const result = searchUrl("Confluence", "x", searches)
+    expect(result.ok).toBe(false)
+    expect(!result.ok && result.reason).toContain("Jira, Wiki")
+  })
+  test("a search that is not an http(s) address is refused", () => {
+    expect(searchUrl("Wiki", "x", searches).ok).toBe(false)
+  })
+  test("with no searches configured, the model is told to use the site's search box", () => {
+    expect(searchUrl("Jira", "x", {})).toEqual({ ok: false, reason: "No site searches are set up; open the site and use its search box." })
+  })
+})
+
+describe("desktopPrompt", () => {
+  test("without site searches it is the base prompt", () => {
+    expect(desktopPrompt("windows", {})).not.toContain("Site searches")
+  })
+  test("names each configured site search and how to open it", () => {
+    const prompt = desktopPrompt("windows", { Jira: "https://jira.example.org/?q={query}" })
+    const sites = prompt.slice(prompt.indexOf("Site searches"))
+    for (const part of ["Jira", "windows_Open", "query"]) expect(sites).toContain(part)
+  })
 })
