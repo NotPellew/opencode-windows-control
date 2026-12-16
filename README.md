@@ -25,7 +25,12 @@ with any model you use in OpenCode, and asks you before anything that is hard to
   screen: `Send a message. To: Max Müller. Text: "Bin gleich da". (...)`. What it cannot
   read it calls unknown (`To: recipient unknown`) instead of leaving it out.
 - Pressing Space or Enter on a focused button, or typing at it, counts as clicking it.
-  Once you decline a step, the agent can only look until your next message.
+  Enter in a web page's form field asks (it may submit the form). Shortcuts other than
+  moving, selecting, copying, pasting and undo ask. Web addresses that act when loaded
+  (unsubscribe, delete, approve ...) ask. Several risky clicks in one call are refused.
+- Checks the call Windows-MCP will run: a label wins over a location, as in Windows-MCP.
+  After you approve, it looks again and stops if the screen no longer matches what you
+  approved. Once you decline a step, the agent can only look until your next message.
 - Gives the desktop back to you before every confirmation and after every request,
   however it ends: Windows-MCP otherwise keeps control and swallows your keyboard.
 - Keeps other agents (build, plan) away from the desktop tools unless you opt in.

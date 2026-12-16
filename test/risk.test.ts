@@ -308,7 +308,9 @@ window "Chat und 1 weitere Seite - Persönlich – Microsoft​ Edge"
 
   const cases: [string, string, Record<string, unknown>, Screen, string, string][] = [
     ["Lead A's case: Enter with no text sends what the focused field holds", "Type", { text: "", press_enter: true }, leadA, "Max Müller", '"Bin gleich da"'],
-    ["typed text is added to what the field holds", "Type", { label: 46, text: " – 5 min", press_enter: true }, leadA, "Max Müller", '"Bin gleich da – 5 min"'],
+    ["typed text at the end is added to what the field holds", "Type", { label: 46, text: " – 5 min", caret_position: "end", press_enter: true }, leadA, "Max Müller", '"Bin gleich da – 5 min"'],
+    ["typed text at the start comes first", "Type", { label: 46, text: "Hi, ", caret_position: "start", press_enter: true }, leadA, "Max Müller", '"Hi, Bin gleich da"'],
+    ["where the click puts the caret is unknown, so both are shown", "Type", { label: 46, text: " – 5 min", press_enter: true }, leadA, "Max Müller", '"Bin gleich da" plus "– 5 min" where clicked'],
     ["clear replaces what the field holds", "Type", { label: 46, text: "Hallo", clear: true, press_enter: true }, leadA, "Max Müller", '"Hallo"'],
     ["a send button sends the message field's text", "Click", { label: 47 }, leadA, "Max Müller", '"Bin gleich da"'],
     ["a click next to the send button too", "Click", { loc: [1460, 517] }, leadA, "Max Müller", '"Bin gleich da"'],
@@ -316,7 +318,7 @@ window "Chat und 1 weitere Seite - Persönlich – Microsoft​ Edge"
     ["the chat title names the recipient when the field does not", "Type", { label: 46, text: "Hallo", press_enter: true }, titled, "Alex (Du)", '"Hallo"'],
     ["a mail's To field names the recipient", "Click", { label: 4 }, mail, "Anna Berger", "unknown"],
     ["nothing on screen: both are said to be unknown", "Type", { text: "", press_enter: true }, blind, "recipient unknown", "unknown"],
-    ["typed text is shown even when the field is not on screen", "Type", { text: "Hallo", press_enter: true }, blind, "recipient unknown", '"Hallo"'],
+    ["typed text is shown even when the field is not on screen", "Type", { text: "Hallo", press_enter: true }, blind, "recipient unknown", '"Hallo" (what the field already holds is unknown)'],
     ["long messages are cut to 80 characters", "Type", { label: 46, text: long, clear: true, press_enter: true }, leadA, "Max Müller", `"${"x".repeat(79)}…"`],
   ]
   for (const [name, tool, input, on, to, text] of cases) {
@@ -426,6 +428,89 @@ describe("Enter in a terminal runs a command", () => {
       risky: true,
       summary: 'Run the command "Get-Date" in "Developer PowerShell for VS 2022"',
     })
+  })
+})
+
+describe("adversarial review: the call that runs is the call that was checked", () => {
+  const page = (focus: string, extra = "") =>
+    parseSnapshot(`    Focused Window:
+    Name                         Depth  Status      Width    Height    Handle
+---------------------------  -------  --------  -------  --------  --------
+Max Müller | Chat - [InPrivate] – Microsoft​ Edge         0  Normal       1920    1080    1234
+
+UI Tree:
+window "Max Müller | Chat - [InPrivate] – Microsoft​ Edge"
+│   ├── [#8] (901,75) bearbeiten "Adress- und Suchleiste"  [action: click]${focus === "address" ? "  [focused]" : ""}
+│   ├── [#20] (700,300) bearbeiten "E-Mail-Adresse"  [action: click]${focus === "form" ? "  [focused]" : ""}
+│   ├── [#21] (700,360) link "Impressum"  [action: click]${focus === "link" ? "  [focused]" : ""}
+│   ├── [#31] (1101,673) bearbeiten "Nachricht an Max Müller"  [action: click]  [value:"Hallo"]${focus === "message" ? "  [focused]" : ""}
+│   ├── [#32] (1489,673) schaltfläche "Senden"  [action: click]
+│   └── [#33] (300,673) schaltfläche "Hilfe"  [action: click]${extra}`)
+  const none = page("none")
+  const cases: [string, string, Record<string, unknown>, Screen, "run" | "ask" | "refuse"][] = [
+    // Windows-MCP acts on the label when loc and label are both given.
+    ["Click with a harmless loc and Senden's label asks", "Click", { loc: [300, 673], label: 32 }, none, "ask"],
+    ["Type with the field's loc and Senden's label asks", "Type", { loc: [1101, 673], label: 32, text: "x" }, none, "ask"],
+    ["a label the Snapshot does not show asks", "Click", { label: 99 }, none, "ask"],
+    ["a label that is not a number asks", "Click", { label: "send" }, none, "ask"],
+    // Flags are read as Windows-MCP reads them.
+    ["press_enter ' true' in a chat asks", "Type", { label: 31, text: "x", press_enter: " true" }, none, "ask"],
+    ["drag ' TRUE ' asks", "Move", { from_loc: [300, 673], loc: [10, 10], drag: " TRUE " }, none, "ask"],
+    // Keys: only moving, selecting, copying and pasting run without a look at focus.
+    ["an access key asks", "Shortcut", { shortcut: "alt+n" }, none, "ask"],
+    ["a bare letter asks: it can answer a dialog", "Shortcut", { shortcut: "j" }, none, "ask"],
+    ["Ctrl+S asks", "Shortcut", { shortcut: "ctrl+s" }, none, "ask"],
+    ["Ctrl+C runs", "Shortcut", { shortcut: "ctrl+c" }, none, "run"],
+    ["Shift+End runs", "Shortcut", { shortcut: "shift+end" }, none, "run"],
+    ["Ctrl+Shift+Left runs", "Shortcut", { shortcut: "Ctrl+Shift+Left" }, none, "run"],
+    ["Enter with nothing shown to have focus asks", "Shortcut", { shortcut: "enter" }, none, "ask"],
+    ["Enter in a page's form field asks: it may submit", "Shortcut", { shortcut: "enter" }, page("form"), "ask"],
+    ["Enter in the address bar runs", "Shortcut", { shortcut: "enter" }, page("address"), "run"],
+    ["Enter on a focused harmless link runs", "Shortcut", { shortcut: "enter" }, page("link"), "run"],
+    ["Type with Enter into a page's form field asks", "Type", { label: 20, text: "x@example.org", press_enter: true }, none, "ask"],
+    ["Type without Enter into a page's form field runs", "Type", { label: 20, text: "x@example.org" }, none, "run"],
+    // Type clicks first: with no Snapshot, where it clicks is unknown.
+    ["Type at a spot with no Snapshot asks", "Type", { loc: [5, 5], text: "x" }, NO_SCREEN, "ask"],
+    // Batches: one confirmation cannot cover several clicks.
+    ["MultiSelect including Senden is refused", "MultiSelect", { labels: [33, 32] }, none, "refuse"],
+    ["MultiEdit including Senden is refused", "MultiEdit", { labels: [[31, "a"], [32, "b"]] }, none, "refuse"],
+    // Addresses that act when loaded.
+    ["Open an unsubscribe link asks", "Open", { target: "https://news.example.org/unsubscribe?id=1" }, none, "ask"],
+    ["Open an address that deletes asks", "Open", { target: "https://example.org/api/delete-account" }, none, "ask"],
+    ["Open an encoded delete asks", "Open", { target: "https://example.org/x?action=%64elete" }, none, "ask"],
+    ["Open a ticket runs", "Open", { target: "https://jira.example.org/browse/DEMO-1" }, none, "run"],
+    ["Open a folder named delete-test runs: it only shows the folder", "Open", { target: "C:\\Temp\\delete-test" }, none, "run"],
+    ["Open a bare domain's delete page asks", "Open", { target: "example.org/delete?id=1" }, none, "ask"],
+    ["a site search for a risky word runs: it only searches", "Open", { target: "Jira", query: "Konto löschen" }, none, "run"],
+  ]
+  for (const [name, tool, input, on, expected] of cases) {
+    test(name, () => {
+      const verdict = assess(tool, input, on)
+      expect(!verdict.risky ? "run" : "refuse" in verdict ? "refuse" : "ask").toBe(expected)
+    })
+  }
+
+  test("starting a program shows its arguments and folder", () => {
+    expect(assess("App", { mode: "launch_executable", executable: "cmd.exe", args: ["/c", "del", "x"], cwd: "C:/work" }, none)).toEqual({
+      risky: true,
+      summary: "Start program cmd.exe /c del x in C:/work",
+    })
+  })
+
+  test("a cut-off Snapshot cannot vouch for what is selected", () => {
+    const cut = parseSnapshot(`    Focused Window:
+    Name                         Depth  Status      Width    Height    Handle
+---------------------------  -------  --------  -------  --------  --------
+Downloads – Datei-Explorer         2  Normal       1440       740    329390
+
+UI Tree:
+window "Downloads – Datei-Explorer"
+│   └── [#29] (640,330) listenobjekt "dummy.txt"  [action: click]  [selected]
+
+... [truncated: reached the 500-element capture limit — some elements were not visited.]`)
+    expect(cut.partial).toBe(true)
+    const verdict = assess("Shortcut", { shortcut: "delete" }, cut)
+    expect("refuse" in verdict && verdict.refuse).toContain("incomplete")
   })
 })
 

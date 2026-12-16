@@ -5,6 +5,7 @@ import {
   looksOnly,
   parseCompanionState,
   PROVISIONAL_REASON,
+  sameAsApproved,
   stillCurrent,
   STOPPED_REASON,
   type CompanionState,
@@ -149,5 +150,19 @@ describe("after a decline only looking runs", () => {
   ]
   for (const [name, tool, input, expected] of cases) {
     test(name, () => expect(looksOnly(tool, input)).toBe(expected))
+  }
+})
+
+describe("after approval, the screen must still show what was approved", () => {
+  const approved = 'Send a message. To: Max Müller. Text: "Hallo". (Click schaltfläche "Senden" in "Chat")'
+  const cases: [string, Parameters<typeof sameAsApproved>[1], boolean][] = [
+    ["the same confirmation runs", { risky: true, summary: approved }, true],
+    ["a changed text is refused", { risky: true, summary: approved.replace("Hallo", "Hallo und Tschüss") }, false],
+    ["a changed recipient is refused", { risky: true, summary: approved.replace("Max Müller", "Anna Berger") }, false],
+    ["a call that no longer looks risky is refused: the target moved", { risky: false }, false],
+    ["a call the rules now refuse is refused", { risky: true, refuse: "No file is selected" }, false],
+  ]
+  for (const [name, now, expected] of cases) {
+    test(name, () => expect(sameAsApproved(approved, now)).toBe(expected))
   }
 })

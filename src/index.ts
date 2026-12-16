@@ -13,6 +13,8 @@ import {
   gate,
   looksOnly,
   parseCompanionState,
+  sameAsApproved,
+  SCREEN_CHANGED_REASON,
   stillCurrent,
   type CompanionState,
 } from "./gate.ts"
@@ -324,6 +326,10 @@ export default {
             required: ["target"],
           },
           execute: async (input: { target: string; inprivate?: boolean; query?: string }, context: any) => {
+            // Open works on after its own check: a Stop or new request ends it before each step.
+            const companionAtStart = readCompanionState(statePath)
+            const stopped = () => !stillCurrent(companionAtStart, readCompanionState(statePath), context.sessionID)
+            const STOPPED_TEXT = { content: [{ type: "text", text: "Stopped: the person stopped or changed the request." }] }
             let target = String(input.target ?? "")
             if (typeof input.query === "string" && input.query.trim() !== "") {
               const search = searchUrl(target, input.query, searches)
@@ -356,6 +362,7 @@ export default {
               if (!opened) continue
               let switched = "already in front"
               if (screen.focused !== opened.name) {
+                if (stopped()) return STOPPED_TEXT
                 s.holds = true
                 switched = await call("App", { mode: "switch", name: opened.name }, context.sessionID, s).then(
                   () => "switched",
@@ -365,6 +372,7 @@ export default {
                 // Store apps such as Calculator refuse the switch, and Windows may keep
                 // another window in front anyway; the taskbar button works for both.
                 if (now.screen.focused !== opened.name) {
+                  if (stopped()) return STOPPED_TEXT
                   const button = screen.elements.find((e) =>
                     e.window === "Taskleiste" || e.window === "Taskbar" ? e.name.startsWith(opened.name) : false,
                   )
@@ -511,6 +519,23 @@ export default {
       if (!stillCurrent(companion, readCompanionState(statePath), event.sessionID)) {
         debug({ event: "gate", sessionID: event.sessionID, tool, decision: { kind: "refuse", reason: "changed after approval" } })
         throw new Error(CHANGED_REASON)
+      }
+      // The person read the confirmation for the screen as it was; act only if it still is.
+      if (needsScreen) {
+        let now: Screen = NO_SCREEN
+        try {
+          const fresh = parseSnapshot(snapshotOf(await call("Snapshot", { use_vision: false }, event.sessionID, s)))
+          if (fresh.elements.length > 0) {
+            s.screen = fresh
+            s.stale = false
+            now = fresh
+          }
+        } catch {}
+        const verdict = assess(tool, input, now)
+        if (!sameAsApproved(decision.summary, verdict)) {
+          debug({ event: "gate", sessionID: event.sessionID, tool, decision: { kind: "refuse", reason: "screen changed after approval", now: verdict } })
+          throw new Error(SCREEN_CHANGED_REASON)
+        }
       }
     })
 
