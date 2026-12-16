@@ -35,5 +35,5 @@ export function desktopPrompt(server: string, searches: Readonly<Record<string, 
   if (sites.length === 0) return base
   return `${base}
 
-Site searches: to find something in ${sites.join(", ")}, call ${server}_Open with target set to the site's name and query set to one or two search words. This opens the results directly.`
+Site searches: to find something in ${sites.join(", ")}, call ${server}_Open with target set to the site's name and query set to one to three of the person's own key words, in their language. This opens the results directly.`
 }
