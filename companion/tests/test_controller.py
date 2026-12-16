@@ -599,6 +599,38 @@ def test_a_jira_search_runs_locally_and_the_model_is_told(make_rig, wait_until):
     assert "Already done by the voice companion" in text
 
 
+@pytest.mark.parametrize(
+    "final_text, searches",
+    [
+        # The topic was complete in the stable words: one search, before the end of speech.
+        ("Öffne Edge und such das Jira-Ticket über Druckerwarteschlange.", ["Druckerwarteschlange"]),
+        # It grew after them: the final topic is searched as well, and the model hears only of that.
+        ("Öffne Edge und such das Jira-Ticket über Druckerwarteschlange Fehler.",
+         ["Druckerwarteschlange", "Druckerwarteschlange Fehler"]),
+    ],
+)
+def test_a_jira_search_starts_from_the_stable_words(make_rig, wait_until, final_text, searches):
+    local = FakeLocal(jira_search_url="https://jira.example.test/search?q={query}")
+    streaming = FakeStreaming()
+    rig = make_rig(local, streaming=streaming)
+    rig.ctl.on_speaking(True)
+    for stable in ("Öffne Edge und such", "Öffne Edge und such das Jira-Ticket über die",
+                   "Öffne Edge und such das Jira-Ticket über die Druckerwarteschlange"):
+        streaming.text = stable
+        rig.ctl.on_voice(np.zeros(1600, dtype=np.float32), False)
+    wait_until(lambda: len(local.intents) == 2, what="Edge and the search, while speaking")
+    assert rig.oc.prompts == []  # nothing for the model before the final words
+    streaming.final_text = final_text
+    rig.ctl.on_utterance(rig.heard())
+    rig.ctl.on_speaking(False)
+    wait_until(lambda: rig.oc.prompts, what="the prompt")
+    rig.settle()
+    assert [i.target for i in local.intents if i.kind == "jira_search"] == searches
+    note = rig.oc.prompts[0][1].removeprefix(final_text)
+    assert f'Jira search results for "{searches[-1]}"' in note
+    assert "new window" not in note  # the browser it opened is not worth the model's attention
+
+
 def test_a_jira_request_without_a_search_url_goes_to_the_model_untouched(make_rig, wait_until):
     local = FakeLocal(jira_search_url="")
     rig = make_rig(local)

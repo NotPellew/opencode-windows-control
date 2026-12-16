@@ -30,6 +30,11 @@ class Intent:
 
     def context(self) -> str:
         """What the model is told: the action, and that its result is on screen to work in."""
+        if self.kind == "jira_search":
+            # The results are in front: the model need not search, open or switch anything.
+            return (f'opened the Jira search results for "{self.target}" in Microsoft Edge; they are in front '
+                    "now (do not search again or switch windows: take a Snapshot, click the matching ticket, "
+                    "then answer)")
         return self.describe() + " (it is on screen now; work in it)"
 
     def describe(self) -> str:
@@ -101,14 +106,23 @@ def parse_prefix(text: str, web_apps: Mapping[str, str] | None = None) -> Intent
 
 
 def parse_jira(text: str) -> Intent | None:
-    """'such das Jira-Ticket über X' anywhere in a final request."""
+    """'such das Jira-Ticket über X' anywhere in a request, final or the stable words so far.
+
+    From stable words the topic may still grow ("backup" before "backup job"); the caller
+    searches again if the final topic differs.
+    """
     m = _JIRA.search(text)
     if not m:
         return None
     topic = re.split(r"[.!?]", m.group("topic"))[0].strip()
     topic = re.split(r"\s+(?:und|and)\s+(?:öffne|open|zeig|show|sag|tell)\b", topic, flags=re.IGNORECASE)[0]
-    topic = re.sub(r"^(?:den|die|das|dem|der|einen|eine|the|a|an)\s+", "", topic, flags=re.IGNORECASE)
+    topic = re.sub(r"^(?:den|die|das|dem|der|einen|eine|the|a|an)(?:\s+|$)", "", topic, flags=re.IGNORECASE)
+    topic = re.sub(r"\s+(?:und|and)$", "", topic, flags=re.IGNORECASE).strip()
     return Intent("jira_search", topic) if topic else None
+
+
+def same_search(a: Intent, b: Intent) -> bool:
+    return _norm(a.target) == _norm(b.target)
 
 
 def is_fully_covered(text: str, intent: Intent, web_apps: Mapping[str, str] | None = None) -> bool:

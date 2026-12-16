@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import httpx
 import pytest
 
+from owc_voice.config import ModelRef
 from owc_voice.opencode import Event, OpenCodeClient, parse_sse_lines
 
 PASSWORD = "test-password"
@@ -221,14 +222,25 @@ def test_reply_permission_sends_the_decision(fake, client_factory, decision, mes
     assert (req["method"], req["path"], req["body"]) == ("POST", "/api/session/ses_1/permission/per_1/reply", body)
 
 
-def test_create_session_returns_the_id_and_sends_agent_and_model(fake, client_factory, tmp_path):
-    sid = client_factory().create_session("desktop", ("prov", "model-x"), "Voice")
+@pytest.mark.parametrize(
+    "spec, model",
+    [
+        ("prov/model-x", {"providerID": "prov", "id": "model-x"}),
+        ("prov/model-x#low", {"providerID": "prov", "id": "model-x", "variant": "low"}),
+        ("prov/family/model-x#high", {"providerID": "prov", "id": "family/model-x", "variant": "high"}),
+    ],
+)
+def test_create_session_returns_the_id_and_sends_agent_and_model(fake, client_factory, tmp_path, spec, model):
+    sid = client_factory().create_session("desktop", ModelRef.parse(spec), "Voice")
     assert sid == "ses_1"
     (req,) = fake.requests_to("/api/session")
-    assert req["body"] == {
-        "title": "Voice", "agent": "desktop", "model": {"providerID": "prov", "id": "model-x"},
-        "location": {"directory": str(tmp_path)},
-    }
+    assert req["body"] == {"title": "Voice", "agent": "desktop", "model": model, "location": {"directory": str(tmp_path)}}
+
+
+@pytest.mark.parametrize("spec", ["model-x", "/model-x", "prov/", "prov/#low", ""])
+def test_a_model_without_provider_and_id_is_refused(spec):
+    with pytest.raises(ValueError):
+        ModelRef.parse(spec)
 
 
 @pytest.mark.parametrize("delivery, expected", [(None, None), ("steer", "steer"), ("queue", "queue")])

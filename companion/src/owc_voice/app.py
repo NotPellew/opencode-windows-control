@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import i18n
-from .config import Settings, local_dir
+from .config import ModelRef, Settings, local_dir
 from .i18n import T
 from .overlay import Button, Overlay, View
 from .procs import Job, own_process_name
@@ -40,7 +40,8 @@ def _setup_logging(log_dir: Path, verbose: bool) -> Path:
 def _args(argv: list[str] | None) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="owc-voice", description="Talk to your Windows desktop through OpenCode.")
     p.add_argument("--config", type=Path, help="settings file (default: %%APPDATA%%\\owc-voice\\config.toml)")
-    p.add_argument("--model", help='OpenCode model, "provider/model" (default: OpenCode\'s default model)')
+    p.add_argument("--model", help='OpenCode model, "provider/model" or "provider/model#variant" (default: '
+                   f'{Settings.model}; "" = OpenCode\'s default model)')
     p.add_argument("--language", choices=["auto", "de", "en"])
     p.add_argument("--hotkey", help='toggle hotkey, e.g. "ctrl+alt+space"')
     p.add_argument("--no-whisper", action="store_true", help="use only the streaming recognizer (fastest)")
@@ -76,7 +77,7 @@ def _windows_mcp_config(settings: Settings, path: Path) -> Path:
 def main(argv: list[str] | None = None) -> int:
     args = _args(argv)
     settings = Settings.load(args.config)
-    if args.model:
+    if args.model is not None:
         settings.model = args.model
     if args.language:
         settings.language = args.language
@@ -157,6 +158,7 @@ class App:
         t0 = time.monotonic()
         workspace = self.data / "workspace"
         workspace.mkdir(parents=True, exist_ok=True)
+        jira = self.args.jira_search_url or s.extra.get("jira_search_url", "")
         if s.opencode_url:
             oc = OpenCodeClient(s.opencode_url, None, workspace)
             release = lambda: "not managed"  # noqa: E731
@@ -169,6 +171,7 @@ class App:
             self.server = OpenCodeServer(
                 self.job, workspace, Path(s.plugin_path) if s.plugin_path else default_plugin_path(),
                 self.wm.url, self.wm.key, log_dir=self.data / "logs", extra_config=s.opencode_config,
+                searches={"Jira": jira} if jira else None,
             )
             self.server.start()
             oc = OpenCodeClient(self.server.url, self.server.password, workspace)
@@ -195,8 +198,8 @@ class App:
         model = s.model_ref()
         if model is None:
             d = oc.default_model()
-            model = (d["providerID"], d["id"])
-        log.info("model %s/%s; servers up in %.1f s", model[0], model[1], time.monotonic() - t0)
+            model = ModelRef(d["providerID"], d["id"])
+        log.info("model %s; servers up in %.1f s", model, time.monotonic() - t0)
 
         languages = ["de", "en"] if s.language == "auto" else [s.language]
         models_dir = self.data / "models"
@@ -221,7 +224,6 @@ class App:
             whisper = LocalWhisper(s.whisper_model, None if s.language == "auto" else s.language, s.whisper_threads)
             recognize = lambda audio: ((r := whisper.transcribe(audio)).text, f"whisper-{r.language}:{r.seconds:.1f}s")  # noqa: E731
 
-        jira = self.args.jira_search_url or s.extra.get("jira_search_url", "")
         local = LocalActions(browser_args=self.args.browser_arg or s.extra.get("browser_args", []),
                              jira_search_url=jira, notes_dir=self.data / "notes",
                              browser_home=s.extra.get("browser_home", ""),

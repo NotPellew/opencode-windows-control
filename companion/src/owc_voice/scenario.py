@@ -21,7 +21,8 @@ relative to the scenario file. Steps:
   expect-listening yes|no  the on/off setting
   fixture-mark             remember where the demo fixtures' log ends (fixtures/serve.py)
   expect-fixture APP ACTION [KEY=VALUE ...]
-                           since fixture-mark the fixtures logged this (e.g. jira view key=DEMO-115)
+                           since fixture-mark the fixtures logged this (e.g. jira view key=DEMO-115);
+                           reports how long after the last end of speech it was first logged
   decide-approvals RULE ARG [SECONDS]
                            until the run ends, answer every approval as the person would: Allow
                            only if RULE holds, otherwise Deny. RULE: selected-exactly NAME (the
@@ -43,6 +44,7 @@ relative to the scenario file. Steps:
 from __future__ import annotations
 
 import ctypes
+import datetime
 import json
 import logging
 import re
@@ -413,7 +415,11 @@ def _step(app, c, cmd: str, rest: list[str], base: Path, marks: dict) -> tuple[b
         since = marks.get("_fixture_seq", 0)
         hits = [e for e in _fixture_log(app) if e.get("seq", 0) > since and e.get("app") == rest[0]
                 and e.get("action") == rest[1] and all(str(e.get(k)) == v for k, v in fields.items())]
-        return bool(hits), f"{len(hits)} matching fixture log entries"
+        info = f"{len(hits)} matching fixture log entries"
+        if hits and c.last_speech_end_unix:
+            at = datetime.datetime.fromisoformat(hits[0]["ts"]).timestamp()
+            info += f"; the first {int((at - c.last_speech_end_unix) * 1000)} ms after the end of speech"
+        return bool(hits), info
     if cmd == "mark":
         marks[rest[0]] = time.monotonic()
         return True, ""

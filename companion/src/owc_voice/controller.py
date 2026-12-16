@@ -20,6 +20,7 @@ from enum import Enum
 import numpy as np
 
 from . import localintent, textrules
+from .config import ModelRef
 from .i18n import T
 from .opencode import Event, OpenCodeClient
 from .overlay import Button, View
@@ -100,7 +101,7 @@ class Controller:
         streaming,  # StreamingRecognizer | None
         recognize_final: Callable[[np.ndarray], tuple[str, str]] | None,
         agent: str = "desktop",
-        model: tuple[str, str] | None = None,
+        model: ModelRef | None = None,
         fast_final_confidence: float = 0.9,
         early_start: bool = True,
         session_idle_s: float = 900,
@@ -165,6 +166,7 @@ class Controller:
         self.events_seen: list[str] = []
         self.tool_calls: list[str] = []  # names, in order (for tests and logs)
         self.stop_log: list[dict] = []
+        self.last_speech_end_unix = 0.0
 
     # ------------------------------------------------------------------ view -----------
     def view(self) -> View:
@@ -320,18 +322,25 @@ class Controller:
             self.heard_provisional = True
             early = None
             idle = self.phase not in (Phase.WORKING, Phase.APPROVAL, Phase.STARTING)
-            if self.local is not None and idle and not utt.local and not utt.early_text:
+            # Local actions from the stable words: an opener at the start ("Öffne Edge"), and
+            # a Jira search once its topic is stable, even after an opener of this utterance.
+            if self.local is not None and not utt.early_text and (idle or utt.local):
                 intent = None
                 for stable in self._streaming.stable_prefixes().values():
-                    intent = intent or localintent.parse_prefix(stable, self.local.web_apps)
+                    if not utt.local:
+                        intent = intent or localintent.parse_prefix(stable, self.local.web_apps)
+                    if self.local.jira_search_url and not any(i.kind == "jira_search" for i in utt.local):
+                        intent = intent or localintent.parse_jira(stable)
                 if intent is not None:
+                    if not utt.local:
+                        utt.metrics.local_action = time.monotonic()
+                        self._begin_run(Mode.PROVISIONAL)
+                        self.phase = Phase.STARTING
+                        self.answer = ""
                     utt.local.append(intent)
-                    utt.metrics.local_action = time.monotonic()
-                    self._begin_run(Mode.PROVISIONAL)
-                    self.phase = Phase.STARTING
                     self.step = intent.describe()
-                    self.answer = ""
-                    log.info("local action from stable partial %r: %s", partial.stable, intent.kind)
+                    log.info("local action from stable partial %r: %s",
+                             partial.stable if self.log_transcripts else "…", intent.kind)
                     self._run_local(intent)
             if self.early_start and not utt.early_text and not utt.local and idle:
                 early = textrules.early_start_text(partial.stable)
@@ -362,6 +371,8 @@ class Controller:
             if not self.mic_active():
                 return  # muted or turned off while speaking: nothing heard is acted on
             utt.metrics.speech_end = heard.speech_end_time
+            # Wall clock, to time what other programs log (the demo fixtures' log).
+            self.last_speech_end_unix = time.time() - (time.monotonic() - heard.speech_end_time)
             utt.metrics.endpoint = heard.endpoint_time
             self.transcribing = True  # until _final: approvals wait for the final text
         self._refresh()
@@ -502,10 +513,16 @@ class Controller:
             return None
         jira = localintent.parse_jira(text)
         if jira is not None and self.local.jira_search_url:
-            if not utt.metrics.local_action:
-                utt.metrics.local_action = time.monotonic()
-            self._run_local(jira)
-            done.append(jira)
+            early = next((i for i in done if i.kind == "jira_search"), None)
+            if early is None or not localintent.same_search(early, jira):
+                # Not searched yet, or the topic grew after the stable words ("backup job"):
+                # search the final topic; its tab comes to the front.
+                if not utt.metrics.local_action:
+                    utt.metrics.local_action = time.monotonic()
+                self._run_local(jira)
+                done = [i for i in done if i is not early] + [jira]
+            # The search opened Edge anyway: the model hears only about the results page.
+            done = [i for i in done if i.kind != "browser"]
         return "; ".join(i.context() for i in done)
 
     # ------------------------------------------------------------------ runs -----------
