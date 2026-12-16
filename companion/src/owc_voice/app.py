@@ -179,7 +179,7 @@ class App:
             self.server = OpenCodeServer(
                 self.job, workspace, Path(s.plugin_path) if s.plugin_path else default_plugin_path(),
                 self.wm.url, self.wm.key, log_dir=self.data / "logs", extra_config=s.opencode_config,
-                searches={"Jira": jira} if jira else None,
+                searches={"Jira": jira} if jira else None, inprivate=s.inprivate,
             )
             self.server.start()
             oc = OpenCodeClient(self.server.url, self.server.password, workspace)
@@ -232,7 +232,10 @@ class App:
             whisper = LocalWhisper(s.whisper_model, None if s.language == "auto" else s.language, s.whisper_threads)
             recognize = lambda audio: ((r := whisper.transcribe(audio)).text, f"whisper-{r.language}:{r.seconds:.1f}s")  # noqa: E731
 
-        local = LocalActions(browser_args=self.args.browser_arg or s.extra.get("browser_args", []),
+        browser_args = list(self.args.browser_arg or s.extra.get("browser_args", []))
+        if s.inprivate and "--inprivate" not in browser_args:
+            browser_args.append("--inprivate")
+        local = LocalActions(browser_args=browser_args,
                              jira_search_url=jira, notes_dir=self.data / "notes",
                              browser_home=s.extra.get("browser_home", ""),
                              web_apps={**s.extra.get("web_apps", {}),

@@ -803,8 +803,11 @@ class Controller:
             elif kind in ("session.tool.success", "session.tool.failed"):
                 started = self._tool_started.pop(d.get("id", ""), None)
                 name = self._tool_names.get(d.get("id", ""), "")
-                log.info("tool %s %s in %d ms", name, "ok" if kind.endswith("success") else "FAILED",
-                         int((time.monotonic() - started) * 1000) if started else -1)
+                failed = kind.endswith("failed")
+                # Why it failed (a gate refusal names files or people): only with transcripts logged.
+                why = f": {_error_text(d) if self.log_transcripts else '…'}" if failed else ""
+                log.info("tool %s %s in %d ms%s", name, "FAILED" if failed else "ok",
+                         int((time.monotonic() - started) * 1000) if started else -1, why)
                 return
             elif kind == "session.usage.updated":
                 tokens = d.get("tokens") or {}

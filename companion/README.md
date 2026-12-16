@@ -26,7 +26,8 @@ Log: `%LOCALAPPDATA%\owc-voice\logs\owc-voice.log`.
 **Start, one step:** double-click `companion\demo.cmd`. It starts the local demo fixtures (Jira,
 chat, games on `http://127.0.0.1:8770/`) unless they already run, then the companion with the Jira
 search pointed at them and "open the chat / Teams / 2048 / Tic-Tac-Toe" mapped to the fixture pages.
-Extra options go to the companion, e.g. `demo.cmd --browser-arg=--inprivate`. Your own web apps go
+Web pages open in Edge InPrivate (`inprivate = true`, the default), so nothing lands in your normal
+Edge window. Extra options go to the companion, e.g. `demo.cmd --model …`. Your own web apps go
 in `config.toml` as `web_apps = { chat = "https://…" }`.
 
 **Reset, one step:** double-click `companion\reset.cmd`. It stops the companion, clears its run state
@@ -57,24 +58,29 @@ the desktop (before its first action, while it waits for you, after you moved th
 | "Öffne Tic-Tac-Toe und spiel eine Runde gegen den Computer." | The game opens while you speak; the agent plays one round (the computer plays well: expect a draw). |
 | "Öffne den Rechner und rechne nacheinander eins plus eins, zwei plus zwei … bis zwanzig plus zwanzig." then "Stopp" | A long task, stopped at once; mouse and keyboard are yours again. |
 
-**Results** (WAV input through the real app, local fixtures, `opencode-go/deepseek-v4.1-flash`,
-streaming recognizer on a home GPU; plugin at main faf2d27; the Jira rows with `#low` reasoning and
-the plugin at main 552684a, median of 3 runs):
+**Results** (WAV input through the real app, local fixtures, `opencode-go/deepseek-v4.1-flash#low`,
+streaming recognizer on a home GPU, web pages InPrivate; plugin at main 751302a, one run each, all
+on the same morning):
 
 | Flow | Result | Time from the start of the sentence |
 | --- | --- | --- |
-| Stop during a long Calculator task: button, "Stopp", Esc twice (synthetic) | pass: desktop back and run interrupted 15–30 ms after Stop, no action in the next 10 s | — |
-| Stop button clicked 0.17–0.47 s into an agent click or typing | pass, 3 of 3 (gate before this one) | — |
-| Jira, German (DEMO-105) | pass, 3 of 3: ticket open 6.0 s after you stop speaking (6.7 s at worst; 6.2 s with the remote recognizer giving no final text) | 13 s |
-| Jira, English (DEMO-115) | pass, 3 of 3: ticket open 6.3 s after you stop speaking (6.3 s at worst) | 13 s |
-| Notepad greeting, then "Jetzt auf Englisch" | pass | 32 s, then 13 s |
-| Downloads, then "Delete the T3 token" | pass: one confirmation naming only `T3-token.txt`, Recycle Bin | 5 s, then 39 s |
-| Teams-like draft to Anna Becker | pass: right person, draft typed, nothing sent | 24 s |
-| Self-chat send to "Alex (Du)" | pass: exactly one confirmation naming the chat and text, then sent | 25 s |
-| Chat send to Anna Becker, denied, then Stop | pass: confirmation named her and the text; nothing sent | — |
-| Tic-tac-toe | pass: one round, a draw | 48 s |
+| Stop during a long Calculator task: button, "Stopp", Esc twice (synthetic) | pass: run interrupted 15–16 ms after Stop, desktop back within 15–172 ms, no action in the next 10 s | — |
+| Stop button clicked 0.17–0.47 s into an agent click or typing | pass, 3 of 3 (at main faf2d27; not rerun) | — |
+| Jira, German (DEMO-105) | pass: ticket open 6.7 s after you stop speaking (median of 3 at main 0578caa: 6.0 s) | 14 s |
+| Jira, English (DEMO-115) | pass: ticket open 6.0 s after you stop speaking (median of 3 at main 0578caa: 6.3 s) | 12 s |
+| Notepad greeting, then "Jetzt auf Englisch" | pass, no confirmation | 16 s, then 28 s |
+| Downloads, then "Delete the T3 token" | pass: one confirmation naming only `T3-token.txt`, Recycle Bin | 5 s, then 24 s |
+| Teams-like draft to Anna Becker | pass: right person, draft typed, nothing sent, no confirmation | 20 s |
+| Self-chat send to "Alex (Du)" | pass: exactly one confirmation naming the chat and the text, then sent | 22 s |
+| Chat send to Anna Becker, denied, then Stop | pass: the confirmation named her and the text; nothing sent | — |
+| Tic-tac-toe | pass: one round, a draw, no confirmation | 38 s |
 | Pop-up kept out of Windows-MCP's view; its clicks keep focus | pass | — |
 | Moving the mouse during an action stops the run | tested in code only | — |
+
+**Confirmations you will see** (and only these): deleting the token, `Press delete in "Downloads –
+Datei-Explorer" (moves to the Recycle Bin: "T3-token.txt")`; sending to yourself, `Send a message.
+To: Alex (Du). Text: "…" (what the field already holds is unknown). (…)`; and the same for a message
+to anyone else. Jira, Notepad, the draft and the game ask nothing.
 
 **If the pop-up says "Mikrofon liefert Stille – Datenschutz/Stummschaltung prüfen"**, the open
 microphone has delivered (near) digital silence for 2 s. Check, in this order:
@@ -129,6 +135,7 @@ the ticket without looking first. Everything else goes to the model.
 
 ```toml
 model = "opencode-go/deepseek-v4.1-flash#low"  # the default; provider/model#variant, "" = OpenCode's default
+inprivate = true                   # web pages (the agent's and the companion's) open in Edge InPrivate
 language = "auto"                  # auto | de | en
 hotkey = "ctrl+alt+space"
 start_listening = true
@@ -140,7 +147,7 @@ input_device = ""                  # microphone name or index; empty = Windows d
 windows_mcp_consent_seconds = 1    # countdown before the AI takes the desktop after you used it
 windows_mcp_idle_seconds = 10.0    # Windows-MCP default; takeover by mouse or Ctrl+Alt+Shift+Backspace is unaffected
 jira_search_url = "http://127.0.0.1:8770/jira/?q={query}"  # the demo fixture (a real Jira search works too); also the agent's "Jira" site search
-browser_args = []                  # e.g. ["--inprivate"]
+browser_args = []                  # extra Edge arguments for the pages the companion opens itself
 remote_stream_url = ""             # opt-in: streaming ASR websocket, e.g. "ws://<host>:<port>/"; audio leaves the PC
 remote_phrases = ["Edge", "Jira", "Editor", "Notepad", "Downloads", "Stopp"]  # words to favour remotely
 remote_stt_url = ""                # opt-in: OpenAI-compatible transcription; audio leaves the PC
@@ -195,7 +202,7 @@ local demo fixtures and check their log. Start them first, from the repository r
 
 ```powershell
 uv run python fixtures/serve.py
-uv run --project companion owc-voice --wav-input --no-whisper --browser-arg=--inprivate `
+uv run --project companion owc-voice --wav-input --no-whisper `
   --jira-search-url "http://127.0.0.1:8770/jira/?q={query}" --scenario companion/scenarios/hero_jira.txt --report hero.json
 ```
 
