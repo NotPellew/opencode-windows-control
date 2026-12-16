@@ -137,6 +137,7 @@ class Controller:
         self.audio_generation = 0
         self.speaking = False
         self.transcribing = False
+        self.mic_silent = False  # the open microphone delivers digital silence
         # Agent
         self.session_id: str | None = None
         self.run = 0
@@ -208,6 +209,7 @@ class Controller:
                 permission=self._permission_text(self.permission) if self.permission else "",
                 # While the agent acts, Windows-MCP swallows physical clicks: say how to stop.
                 hint=T("stop_hint") if self.phase in (Phase.STARTING, Phase.WORKING) else "",
+                warning=T("mic_silent") if self.mic_silent and self.listening and not self.muted else "",
                 buttons=tuple(buttons),
             )
 
@@ -264,6 +266,14 @@ class Controller:
     def run_active(self) -> bool:
         with self._lock:
             return self.phase in (Phase.STARTING, Phase.WORKING, Phase.APPROVAL)
+
+    def set_mic_silent(self, silent: bool) -> None:
+        with self._lock:
+            if self.mic_silent == silent:
+                return
+            self.mic_silent = silent
+        log.warning("the microphone delivers silence") if silent else log.info("the microphone hears sound again")
+        self._refresh()
 
     def mic_active(self) -> bool:
         with self._lock:
@@ -670,7 +680,7 @@ class Controller:
             if self.phase is Phase.APPROVAL:
                 self.phase = Phase.WORKING
             epoch = self._stop_epoch
-        log.info("permission %s: %s", "allowed once" if allow else "denied", p.get("resources"))
+        log.info("permission %s: %s", "allowed once" if allow else "denied", p.get("resources") if self.log_transcripts else "…")
 
         def reply() -> None:
             with self._lock:
@@ -693,7 +703,7 @@ class Controller:
             if p.get("id") in self._released_for:
                 self.permission = self._held_permissions.pop(i)
                 self.phase = Phase.APPROVAL
-                log.info("approval shown: %s", self._permission_text(self.permission))
+                log.info("approval shown: %s", self._permission_text(self.permission) if self.log_transcripts else "…")
                 return
 
     def _release_for(self, pid: str) -> None:

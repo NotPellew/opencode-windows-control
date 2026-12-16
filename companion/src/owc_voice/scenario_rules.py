@@ -22,6 +22,13 @@ def read_only_listing(shown: str) -> bool:
     return bool(command.strip())
 
 
+def redact_recipient(shown: str) -> str:
+    """The confirmation without the recipient's name (logs and reports stay free of names);
+    the trailing "(how: … in "window title")" goes too, as titles name chats."""
+    shown = re.sub(r'(\. Text: (?:"[^"]*"|unknown)\.) \(.*$', r"\1 (…)", shown)
+    return re.sub(r"To: [^.]*?(\((?:Du|You)\))?\. Text:", lambda m: f"To: <name>{' ' + m.group(1) if m.group(1) else ''}. Text:", shown)
+
+
 def rule_holds(rule: str, arg: str, shown: str) -> bool:
     """Whether a person following the test's rule would allow this confirmation."""
     if rule == "selected-exactly":
@@ -29,6 +36,10 @@ def rule_holds(rule: str, arg: str, shown: str) -> bool:
         # "a.txt")', older versions '(deletes the selected files; selected: "a.txt")'.
         m = re.search(r"(?:selected|Recycle Bin|permanently): ((?:\"[^\"]*\"(?:, )?)+)\)\s*$", shown)
         return bool(m) and re.findall(r'"([^"]*)"', m.group(1)) == [arg]
+    if rule == "selfchat-exactly":
+        # A send to the person's own chat ("Name (Du)" / "Name (You)") of exactly this text.
+        m = re.match(r'Send a message\. To: [^"]*?\((?:Du|You)\)\. Text: "(.*)"\. \(', shown)
+        return bool(m) and m.group(1) == arg
     if rule == "contains-all":
         return all(part.lower() in shown.lower() for part in arg.split("&"))
     raise ValueError(f"unknown rule {rule!r}")

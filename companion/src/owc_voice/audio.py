@@ -47,6 +47,31 @@ def read_wav(path: Path) -> np.ndarray:
     return to_mono_16k(raw, rate)
 
 
+class SilenceWatch:
+    """Says when an open microphone delivers (near) digital silence: a muted or blocked
+    input. Any working microphone hears its own noise floor well above the threshold;
+    a hardware-muted array, for example, delivers about -90 dBFS and Windows' privacy
+    block delivers exact zeros (-120 here)."""
+
+    def __init__(self, threshold_dbfs: float = -80.0, seconds: float = 2.0, gap_s: float = 0.5) -> None:
+        self.threshold_dbfs = threshold_dbfs
+        self.seconds = seconds
+        self.gap_s = gap_s  # levels further apart than this: the microphone was closed between
+        self._quiet_since: float | None = None
+        self._last: float | None = None
+
+    def observe(self, level_dbfs: float, now: float) -> bool:
+        if self._last is not None and now - self._last > self.gap_s:
+            self._quiet_since = None
+        self._last = now
+        if level_dbfs >= self.threshold_dbfs:
+            self._quiet_since = None
+            return False
+        if self._quiet_since is None:
+            self._quiet_since = now
+        return now - self._quiet_since >= self.seconds
+
+
 def rms_dbfs(x: np.ndarray) -> float:
     if len(x) == 0:
         return -120.0

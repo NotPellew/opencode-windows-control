@@ -75,6 +75,16 @@ streaming recognizer on a home GPU; plugin at main faf2d27):
 | Pop-up kept out of Windows-MCP's view; its clicks keep focus | pass | — |
 | Moving the mouse during an action stops the run | tested in code only | — |
 
+**If the pop-up says "Mikrofon liefert Stille – Datenschutz/Stummschaltung prüfen"**, the open
+microphone has delivered (near) digital silence for 2 s. Check, in this order:
+
+1. The keyboard's microphone-mute key (often with an LED) or a mute switch on the device.
+2. *Einstellungen › System › Sound › Eingabe*: the right microphone is selected, and its level bar
+   moves when you speak (*Mikrofon testen*).
+3. *Einstellungen › Datenschutz und Sicherheit › Mikrofon*: *Mikrofonzugriff*, *Apps den Zugriff auf
+   Ihr Mikrofon erlauben* and *Desktop-Apps den Zugriff auf Ihr Mikrofon erlauben* are on.
+4. The laptop maker's audio or privacy tool, or a BIOS setting that disables the microphone.
+
 Not tested yet, please check once by hand: a live microphone (on the test laptop it delivered
 silence), a physical mouse move and Ctrl+Alt+Shift+Backspace during an action (Windows-MCP ignores
 injected input for its takeover), a physical Esc twice during an action, and a physical click on

@@ -1,0 +1,7 @@
+# Live microphone only (no --wav-input): a muted or blocked microphone is reported in the pop-up
+# within about 2 s, and muting on purpose clears the warning.
+expect-warning yes 6
+mute
+expect-warning no 2
+unmute
+expect-warning yes 6
