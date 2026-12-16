@@ -4,6 +4,8 @@
 // Only targets that open a window are allowed; nothing here changes data.
 // Pure: decides the program and arguments, the plugin starts them.
 
+import { asBool } from "./risk.ts"
+
 export type OpenPlan =
   | { readonly ok: true; readonly program: string; readonly args: readonly string[]; readonly what: string }
   | { readonly ok: false; readonly reason: string }
@@ -80,4 +82,27 @@ export function searchUrl(
     return { ok: false, reason: `The search for "${name}" is not an http(s) address with {query}.` }
   }
   return { ok: true, url: template.replaceAll("{query}", encodeURIComponent(query.trim())) }
+}
+
+/** What windows_Open was asked, and the person's settings for it. */
+export interface OpenRequest {
+  readonly target: string
+  readonly query?: unknown
+  readonly inprivate?: unknown
+}
+export interface OpenSettings {
+  readonly searches: Readonly<Record<string, string>>
+  /** Always open web targets InPrivate, whatever the model asks (options.inprivate). */
+  readonly inprivate: boolean
+}
+
+/** Resolves a windows_Open call: a site search's results or the target, InPrivate when set or asked. */
+export function resolveOpen(request: OpenRequest, settings: OpenSettings, edge: string, isFolder: (path: string) => boolean): OpenPlan {
+  let target = request.target
+  if (typeof request.query === "string" && request.query.trim() !== "") {
+    const search = searchUrl(target, request.query, settings.searches)
+    if (!search.ok) return search
+    target = search.url
+  }
+  return planOpen(target, settings.inprivate || asBool(request.inprivate), edge, isFolder)
 }

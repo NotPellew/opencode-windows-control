@@ -80,6 +80,7 @@ Moving the mouse and `Ctrl+Alt+Shift+Backspace` still take control back at once.
                                     // the same, but slower: hero median 33.7 s vs 23.8 s direct)
       // Sites the agent searches by opening the results page directly ({query} = the words):
       "searches": { "Jira": "https://jira.example.org/issues/?jql=text~%22{query}%22" },
+      "inprivate": false,           // true: every web page opens InPrivate (demos)
       // Drive another machine's Windows-MCP instead of starting one locally:
       // "url": "http://100.x.y.z:8765/mcp",
       // "headers": { "Authorization": "Bearer {env:WINDOWS_MCP_KEY}" }
