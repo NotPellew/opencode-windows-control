@@ -37,7 +37,9 @@ class Settings:
     start_listening: bool = True
     ui_language: str = "auto"  # auto | de | en
     # OpenCode
-    model: str = ""  # "provider/model"; empty = OpenCode's default model
+    # "provider/model#variant"; the variant (reasoning effort) is optional; empty = OpenCode's default model.
+    # Low reasoning makes the hero flow about twice as fast without losing accuracy.
+    model: str = "opencode-go/deepseek-v4.1-flash#low"
     agent: str = "desktop"
     opencode_url: str = ""  # use an already running server instead of starting one (advanced)
     plugin_path: str = ""  # desktop plugin entry; empty = the plugin in this repository
@@ -67,10 +69,24 @@ class Settings:
                     s.extra[k] = v
         return s
 
-    def model_ref(self) -> tuple[str, str] | None:
-        if not self.model:
-            return None
-        provider, _, model = self.model.partition("/")
-        if not model:
-            raise ValueError(f"model must look like provider/model, got {self.model!r}")
-        return provider, model
+    def model_ref(self) -> ModelRef | None:
+        return ModelRef.parse(self.model) if self.model else None
+
+
+@dataclass(frozen=True)
+class ModelRef:
+    provider: str
+    id: str
+    variant: str = ""  # e.g. "low": the model's reasoning effort; empty = its default
+
+    @classmethod
+    def parse(cls, text: str) -> ModelRef:
+        """'provider/model' or 'provider/model#variant'."""
+        ref, _, variant = text.partition("#")
+        provider, _, model = ref.partition("/")
+        if not provider or not model:
+            raise ValueError(f"model must look like provider/model or provider/model#variant, got {text!r}")
+        return cls(provider, model, variant)
+
+    def __str__(self) -> str:
+        return f"{self.provider}/{self.id}" + (f"#{self.variant}" if self.variant else "")

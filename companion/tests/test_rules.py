@@ -94,6 +94,10 @@ def test_fully_covered_uses_the_final_wording():
         ("open edge and find the jira issue about memory leaks", "memory leaks"),
         ("Öffne Edge und such das Jira Ticket zum Thema Login-Fehler und sag mir den Titel", "Login-Fehler"),
         ("Öffne Edge", None),
+        # Stable words while the person is still speaking: a search only once a topic word is there.
+        ("Öffne X-Edge und such das Jira-Ticket über die", None),
+        ("Open Edge and find the Jira ticket about the backup", "backup"),
+        ("Open Edge and find the Jira ticket about the backup job and", "backup job"),
     ],
 )
 def test_jira_search(text, topic):

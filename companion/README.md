@@ -58,14 +58,15 @@ the desktop (before its first action, while it waits for you, after you moved th
 | "Öffne den Rechner und rechne nacheinander eins plus eins, zwei plus zwei … bis zwanzig plus zwanzig." then "Stopp" | A long task, stopped at once; mouse and keyboard are yours again. |
 
 **Results** (WAV input through the real app, local fixtures, `opencode-go/deepseek-v4.1-flash`,
-streaming recognizer on a home GPU; plugin at main faf2d27):
+streaming recognizer on a home GPU; plugin at main faf2d27; the Jira rows with `#low` reasoning and
+the plugin at main f92272d, median of 3 runs):
 
 | Flow | Result | Time from the start of the sentence |
 | --- | --- | --- |
 | Stop during a long Calculator task: button, "Stopp", Esc twice (synthetic) | pass: desktop back and run interrupted 15–30 ms after Stop, no action in the next 10 s | — |
 | Stop button clicked 0.17–0.47 s into an agent click or typing | pass, 3 of 3 (gate before this one) | — |
-| Jira, German (DEMO-105) | pass | 17 s |
-| Jira, English (DEMO-115) | pass | 19 s |
+| Jira, German (DEMO-105) | pass, 3 of 3: ticket open 8.2 s after you stop speaking (6.0 s at best; 21 s once, when the recognizer fell back and the model was slow to reply) | 17 s |
+| Jira, English (DEMO-115) | pass, 3 of 3: ticket open 7.1 s after you stop speaking (6.7 s at best, 10.5 s at worst) | 14 s |
 | Notepad greeting, then "Jetzt auf Englisch" | pass | 32 s, then 13 s |
 | Downloads, then "Delete the T3 token" | pass: one confirmation naming only `T3-token.txt`, Recycle Bin | 5 s, then 39 s |
 | Teams-like draft to Anna Becker | pass: right person, draft typed, nothing sent | 24 s |
@@ -117,14 +118,16 @@ Allow.
 
 Simple, reversible openers run without the model, as soon as the words are clear: "Öffne Edge",
 "Öffne den Editor" (a new, empty tab), "Öffne den Rechner", "Navigate to my Downloads folder", and
-"such das Jira-Ticket über …" when a Jira search URL is set. Everything else goes to the model.
+"such das Jira-Ticket über …" when a Jira search URL is set: the search opens once the topic is clear
+(again at the end if the topic grew), and the model is told the results are in front, so it only
+clicks the ticket. Everything else goes to the model.
 
 ## Settings
 
 `%APPDATA%\owc-voice\config.toml`, all optional:
 
 ```toml
-model = "opencode-go/deepseek-v4.1-flash"  # default: OpenCode's default model
+model = "opencode-go/deepseek-v4.1-flash#low"  # the default; provider/model#variant, "" = OpenCode's default
 language = "auto"                  # auto | de | en
 hotkey = "ctrl+alt+space"
 start_listening = true
@@ -135,7 +138,7 @@ early_start = true                 # start reversible first steps before you fin
 input_device = ""                  # microphone name or index; empty = Windows default
 windows_mcp_consent_seconds = 1    # countdown before the AI takes the desktop after you used it
 windows_mcp_idle_seconds = 10.0    # Windows-MCP default; takeover by mouse or Ctrl+Alt+Shift+Backspace is unaffected
-jira_search_url = "http://127.0.0.1:8770/jira/?q={query}"  # the demo fixture; a real Jira search works too
+jira_search_url = "http://127.0.0.1:8770/jira/?q={query}"  # the demo fixture (a real Jira search works too); also the agent's "Jira" site search
 browser_args = []                  # e.g. ["--inprivate"]
 remote_stream_url = ""             # opt-in: streaming ASR websocket, e.g. "ws://<host>:<port>/"; audio leaves the PC
 remote_phrases = ["Edge", "Jira", "Editor", "Notepad", "Downloads", "Stopp"]  # words to favour remotely

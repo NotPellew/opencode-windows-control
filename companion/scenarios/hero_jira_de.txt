@@ -1,5 +1,5 @@
 # Hero flow: Edge opens while the sentence is still being spoken; the Jira search opens
-# from the final words; the model opens the matching ticket (DEMO-105, "Druckerwarteschlange
+# once its topic is clear; the model clicks the matching ticket (DEMO-105, "Druckerwarteschlange
 # hängt"). Uses the local demo fixtures:
 #   uv run python fixtures/serve.py      (from the repository root)
 # and --jira-search-url "http://127.0.0.1:8770/jira/?q={query}".
