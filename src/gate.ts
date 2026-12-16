@@ -17,7 +17,7 @@
 // After the person approves a call, the state is read again: a Stop or a new
 // request in the meantime refuses the call (see `stillCurrent`).
 
-import { isSearchField, normalizeShortcut, targetElement, typesEnter, type Screen, type Verdict } from "./risk.ts"
+import { asBool, isSearchField, normalizeShortcut, targetElement, typesEnter, type Screen, type Verdict } from "./risk.ts"
 
 export type CompanionMode = "provisional" | "final" | "stopped"
 
@@ -40,6 +40,8 @@ export const PROVISIONAL_REASON =
 export const CHANGED_REASON =
   "The person stopped or changed the request while this step waited for approval, so it did not run. Wait for their next request."
 
+export const SCREEN_CHANGED_REASON =
+  "The screen changed while the person read the confirmation, so what they approved is not what would happen now. Take a Snapshot and try again if it is still wanted."
 export const DECLINED_REASON =
   "The person declined a step of this request, so nothing more is done on the desktop until they answer. Stop and ask them what to do; do not try another way."
 
@@ -84,13 +86,13 @@ export function allowedWhileProvisional(tool: string, input: Record<string, unkn
     case "controlstatus":
       return true
     case "move":
-      return input.drag !== true && String(input.drag).toLowerCase() !== "true"
+      return !asBool(input.drag)
     case "app":
       return ["launch", "switch"].includes(String(input.mode ?? "launch"))
     case "shortcut":
       return NAVIGATION_KEYS.has(normalizeShortcut(String(input.shortcut ?? "")))
     case "type": {
-      if (typesEnter(input) || input.clear === true) return false
+      if (typesEnter(input) || asBool(input.clear)) return false
       const into = targetElement(input, screen)
       // An address bar or search box: typing there without Enter changes nothing.
       return into !== undefined && isSearchField(into)
@@ -151,4 +153,13 @@ export function stillCurrent(before: CompanionState | undefined, after: Companio
   if (now?.mode === "stopped") return false
   if (was === undefined) return true
   return now !== undefined && now.run === was.run
+}
+
+/**
+ * After the person approved a call: does a fresh look at the screen still describe the
+ * same action? If the window, selection, recipient or text changed while they read the
+ * confirmation, what they approved is not what would happen.
+ */
+export function sameAsApproved(approved: string, now: Verdict): boolean {
+  return now.risky && "summary" in now && now.summary === approved
 }

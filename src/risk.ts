@@ -33,6 +33,8 @@ export interface Screen {
   readonly elements: readonly Element[]
   /** Name of the window with keyboard focus, if the Snapshot listed one. */
   readonly focused?: string
+  /** Windows-MCP said elements are missing (capture limit reached, or a window did not answer). */
+  readonly partial?: true
 }
 
 export const NO_SCREEN: Screen = { elements: [] }
@@ -224,7 +226,9 @@ export function parseSnapshot(output: unknown): Screen {
       ...(value ? { value: value[1] ?? "" } : {}),
     })
   }
-  return focused === undefined ? { elements } : { elements, focused }
+  // Windows-MCP ends a cut-off capture with "[truncated: ..." or "[incomplete: ...".
+  const partial = /\[(truncated|incomplete): /.test(text)
+  return { elements, ...(focused === undefined ? {} : { focused }), ...(partial ? { partial: true as const } : {}) }
 }
 
 // The element a click at `loc` hits: the one whose listed centre is nearest,
@@ -278,8 +282,9 @@ function asList(value: unknown): unknown[] {
   return []
 }
 
-function asBool(value: unknown): boolean {
-  return value === true || (typeof value === "string" && value.toLowerCase() === "true")
+/** Read a flag the way Windows-MCP does: true, or "true" in any case with spaces around. */
+export function asBool(value: unknown): boolean {
+  return value === true || (typeof value === "string" && value.trim().toLowerCase() === "true")
 }
 
 function byLabel(elements: readonly Element[], label: number): Element | undefined {
@@ -302,15 +307,16 @@ type Target =
   | { readonly kind: "none" }
 
 function target(loc: unknown, label: unknown, screen: Screen): Target {
+  // Windows-MCP acts on the label when both are given, so the label decides here too.
+  if (label !== undefined && label !== null) {
+    const index = asLabel(label)
+    const hit = index === undefined ? undefined : byLabel(screen.elements, index)
+    return hit ? { kind: "element", element: hit } : { kind: "unknown", what: `label ${JSON.stringify(label)}` }
+  }
   const point = asLoc(loc)
   if (point) {
     const hit = elementAt(screen.elements, point)
     return hit ? { kind: "element", element: hit } : { kind: "point", loc: point }
-  }
-  const index = asLabel(label)
-  if (index !== undefined) {
-    const hit = byLabel(screen.elements, index)
-    return hit ? { kind: "element", element: hit } : { kind: "unknown", what: `label ${index}` }
   }
   if (loc !== undefined && loc !== null) return { kind: "unknown", what: `location ${JSON.stringify(loc)}` }
   return { kind: "none" }
@@ -365,6 +371,9 @@ function fileDeletion(screen: Screen, window: string | undefined, how: string, e
   if (window === undefined) {
     return refused(`It is not known what is selected: there is no current Snapshot of the file window. ${CHECK_SELECTION}`)
   }
+  if (screen.partial) {
+    return refused(`The latest Snapshot of "${window}" is incomplete, so more may be selected than it shows. ${CHECK_SELECTION}`)
+  }
   const items = selectedItems(screen, window)
   if (items.length === 0) return refused(`No file is selected in "${window}", so this would delete an unknown item. ${CHECK_SELECTION}`)
   const names = items.map((e) => `"${e.name}"`).join(", ")
@@ -408,7 +417,9 @@ const GENERIC_TITLE_PART =
 const MESSAGE_PREVIEW = 80
 
 // Search and address boxes: Enter there searches or navigates; it sends nothing.
-const SEARCH_FIELD = /(?<![\p{L}])(such|suche|suchen|durchsuchen|search|filter|find|finden|adress|address|url)/iu
+// Address bars are named as such; "E-Mail-Adresse" is a form field, not an address bar.
+const SEARCH_FIELD =
+  /(?<![\p{L}])(such|suche|suchen|durchsuchen|search|filter|find|finden|url)|adressleiste|adress- und suchleiste|address bar|address and search bar/iu
 
 /** A search, filter or address box, unless its name addresses someone ("Nachricht an …"). */
 export function isSearchField(e: Element): boolean {
@@ -436,20 +447,38 @@ function preview(text: string): string {
   return flat.length > MESSAGE_PREVIEW ? `${flat.slice(0, MESSAGE_PREVIEW - 1)}…` : flat
 }
 
+/** The text a send would send, as far as the screen shows it. */
+interface Message {
+  readonly text?: string
+  readonly note?: string
+}
+
 /** "Send a message. To: X. Text: "…"." with each part read from the screen or said to be unknown. */
-function outgoing(screen: Screen, window: string, field: Element | undefined, text: string | undefined, how: string): string {
+function outgoing(screen: Screen, window: string, field: Element | undefined, message: Message, how: string): string {
   const to = recipient(screen, window, field)
-  const shown = text === undefined ? "unknown" : `"${preview(text)}"`
+  const shown = message.text === undefined ? "unknown" : `"${preview(message.text)}"${message.note ?? ""}`
   return `Send a message. To: ${to ?? "recipient unknown"}. Text: ${shown}. (${how})`
 }
 
-// The message field a send from `window` would send: the focused one, else the only one there.
+const held = (field: Element | undefined): Message => (field?.value === undefined ? {} : { text: field.value })
+
+// The message field a send from `window` would send: the focused message field, else the
+// only one there. A subject line or search box is not the message.
 function messageFieldIn(screen: Screen, window: string): Element | undefined {
-  const fields = screen.elements.filter((e) => e.window === window && TEXT_FIELD.test(e.type))
-  const focused = fields.find((e) => e.focused)
-  if (focused) return focused
-  const named = fields.filter(isMessageField)
-  return named.length === 1 ? named[0] : undefined
+  const named = screen.elements.filter((e) => e.window === window && isMessageField(e) && !isSearchField(e))
+  return named.find((e) => e.focused) ?? (named.length === 1 ? named[0] : undefined)
+}
+
+/** What a send would send after Type: the field's text and the typed text, where the caret puts it. */
+function afterTyping(field: Element | undefined, typed: string, input: Record<string, unknown>): Message {
+  if (asBool(input.clear)) return { text: typed }
+  const held = field?.value
+  if (held === undefined) return typed === "" ? {} : { text: typed, note: " (what the field already holds is unknown)" }
+  if (held === "" || typed === "") return { text: held + typed }
+  if (input.caret_position === "start") return { text: typed + held }
+  if (input.caret_position === "end") return { text: held + typed }
+  // "idle": the typed text goes where the click put the caret, which the screen does not show.
+  return { text: held, note: ` plus "${preview(typed)}" where clicked` }
 }
 
 // Whether a click on `e` sends a message: a send button in a chat or mail window, or
@@ -470,11 +499,27 @@ function clickVerdict(t: Target, screen: Screen, verb: string): Verdict {
   }
   if (!button || !sendsMessage(button, screen)) return risky(why)
   const field = messageFieldIn(screen, button.window)
-  return risky(outgoing(screen, button.window, field, field?.value, why))
+  return risky(outgoing(screen, button.window, field, held(field), why))
 }
 
 // Keys that press the focused button or link, the same as clicking it.
 const ACTIVATE_KEYS = new Set(["space", "enter"])
+// Controls that Space or Enter activate like a click: if they are not risky, nothing is sent.
+const CLICKABLE =
+  /^(link|schaltfläche|button|listenobjekt|listenelement|list ?item|menüelement|menu ?item|registerkartenelement|tab ?item|kontrollkästchen|check ?box|optionsfeld|radio ?button)$/i
+
+// Shortcuts that only move, select, copy, paste, undo or open a new tab or window. Any
+// other shortcut asks: access keys and app shortcuts can send, submit or delete.
+const MOVES = ["up", "down", "left", "right", "home", "end", "pageup", "pagedown"]
+const HARMLESS_KEYS = new Set([
+  ...MOVES.flatMap((k) => [k, `shift+${k}`, `ctrl+${k}`, `ctrl+shift+${k}`]),
+  "tab", "shift+tab", "escape", "alt+tab", "alt+shift+tab", "ctrl+tab", "ctrl+shift+tab", "f6",
+  "ctrl+a", "ctrl+c", "ctrl+x", "ctrl+v", "ctrl+z", "ctrl+y", "backspace", "ctrl+backspace", "delete", "ctrl+delete",
+  "ctrl+f", "ctrl+l", "ctrl+n", "ctrl+t", "alt+left", "alt+right", "win", "win+d", "win+e",
+])
+
+// Browsers: Enter in a page's text field may submit its form.
+const BROWSER_WINDOW = /microsoft\u200b? ?edge|google chrome|mozilla firefox|\bbrave\b|\bopera\b/i
 
 // The element with keyboard focus: the focused window's, else the only focused one.
 function focusedElement(screen: Screen): Element | undefined {
@@ -485,8 +530,16 @@ function focusedElement(screen: Screen): Element | undefined {
 // Type and MultiEdit click where they type first: a target that is a risky button,
 // or an unlisted spot next to one, is judged as a click there.
 function clickBeforeTyping(t: Target, screen: Screen): Verdict {
-  const hitsRisky = t.kind === "element" ? riskyElement(t.element) : t.kind === "point" && nearestRisky(screen, t.loc) !== undefined
-  return hitsRisky ? clickVerdict(t, screen, "Click (to type)") : SAFE
+  return t.kind === "none" ? SAFE : clickVerdict(t, screen, "Click (to type)")
+}
+
+// Several clicks in one call: Windows-MCP makes them all, and each may change the screen
+// for the next, so one confirmation cannot describe them. Risky ones go one at a time.
+function batch(verdicts: readonly Verdict[], tool: string): Verdict {
+  const first = verdicts.find((v) => v.risky)
+  if (first === undefined) return SAFE
+  if ("refuse" in first) return first
+  return refused(`${tool} would include this: ${first.summary}. Do that with a single Click on its own, so the person can confirm it.`)
 }
 
 /**
@@ -499,8 +552,9 @@ export function dependsOnScreen(tool: string, input: Record<string, unknown>): b
     case "multiselect":
       return true
     case "shortcut": {
+      // Beyond moving, copying and pasting, what a key does depends on what has focus.
       const keys = normalizeShortcut(String(input.shortcut ?? ""))
-      return FILE_WINDOW_SHORTCUTS.has(keys) || MESSAGING_SHORTCUTS.has(keys) || ACTIVATE_KEYS.has(keys)
+      return !HARMLESS_KEYS.has(keys) || FILE_WINDOW_SHORTCUTS.has(keys) || MESSAGING_SHORTCUTS.has(keys)
     }
     case "type":
       return enters(input) || input.loc !== undefined || input.label !== undefined
@@ -517,7 +571,7 @@ function enters(input: Record<string, unknown>): boolean {
 
 // Tools that never change anything hard to take back: they wait, read, scroll, show a
 // notification, fetch a web page, or open a window from the plugin's allow-list (open.ts).
-const HARMLESS_TOOLS = new Set(["wait", "waitfor", "displayinventory", "controlstatus", "scroll", "scrape", "notification", "open"])
+const HARMLESS_TOOLS = new Set(["wait", "waitfor", "displayinventory", "controlstatus", "scroll", "scrape", "notification"])
 
 /**
  * `tool` is the Windows-MCP tool name without the server prefix (`Click`, `Type`, ...).
@@ -527,6 +581,19 @@ export function assess(tool: string, input: Record<string, unknown>, screen: Scr
   const name = tool.toLowerCase()
   if (HARMLESS_TOOLS.has(name)) return SAFE
   switch (name) {
+    case "open": {
+      // The plugin's Open (open.ts) opens only pages, folders and a few apps, but a web
+      // address can act when loaded (unsubscribe, approve, delete links).
+      if (typeof input.query === "string" && input.query.trim() !== "") return SAFE
+      const address = String(input.target ?? "")
+      // Folders, apps and Settings pages only open a window; web addresses are requests.
+      if (!/^(https?:\/\/|file:\/\/)/i.test(address) && !/^(www\.)?[a-z0-9-]+(\.[a-z0-9-]+)+(\/|$)/i.test(address)) return SAFE
+      let decoded = address
+      try {
+        decoded = decodeURIComponent(address)
+      } catch {}
+      return riskyWord(decoded.replace(/[/?&=#_.+-]/g, " ")) ? risky(`Open ${address} (loading this address may act, not just show)`) : SAFE
+    }
     case "snapshot":
     case "screenshot":
       return input.save_path ? risky(`Save a screenshot to ${String(input.save_path)}`) : SAFE
@@ -549,7 +616,11 @@ export function assess(tool: string, input: Record<string, unknown>, screen: Scr
     case "app": {
       const mode = String(input.mode ?? "launch")
       if (["launch", "switch", "resize"].includes(mode)) return SAFE
-      if (mode === "launch_executable") return risky(`Start program ${String(input.executable ?? "")}`)
+      if (mode === "launch_executable") {
+        const args = asList(input.args).map(String).join(" ")
+        const cwd = input.cwd ? ` in ${String(input.cwd)}` : ""
+        return risky(`Start program ${String(input.executable ?? "")}${args ? ` ${args}` : ""}${cwd}`)
+      }
       return risky(`App ${mode}: ${String(input.name ?? "")}`)
     }
     case "clipboard": {
@@ -566,14 +637,24 @@ export function assess(tool: string, input: Record<string, unknown>, screen: Scr
       const why = RISKY_SHORTCUTS.get(keys)
       if (why) return risky(`Press ${keys} (${why})`)
       if (keys === "enter" && TERMINAL_WINDOW.test(focused)) return risky(`Press enter in "${focused}" (runs the typed command)`)
-      const pressed = ACTIVATE_KEYS.has(keys) ? focusedElement(screen) : undefined
-      if (pressed && riskyElement(pressed)) return clickVerdict({ kind: "element", element: pressed }, screen, `Press ${keys} on`)
       const inChat = MESSAGING_WINDOW.test(focused) ? MESSAGING_SHORTCUTS.get(keys) : undefined
-      if (inChat === undefined) return SAFE
-      if (keys !== "enter") return risky(`Press ${keys} in "${focused}" (${inChat})`)
-      const field = messageFieldIn(screen, focused)
-      if (field !== undefined && isSearchField(field)) return SAFE
-      return risky(outgoing(screen, focused, field, field?.value, `Press enter in "${focused}"`))
+      if (inChat !== undefined && keys !== "enter") return risky(`Press ${keys} in "${focused}" (${inChat})`)
+      if (ACTIVATE_KEYS.has(keys)) {
+        const pressed = focusedElement(screen)
+        if (pressed === undefined) return risky(`Press ${keys} in "${focused}", where the latest Snapshot shows nothing with focus`)
+        if (riskyElement(pressed)) return clickVerdict({ kind: "element", element: pressed }, screen, `Press ${keys} on`)
+        if (keys !== "enter" || CLICKABLE.test(pressed.type) || (TEXT_FIELD.test(pressed.type) && isSearchField(pressed))) return SAFE
+        if (inChat !== undefined) {
+          const field = messageFieldIn(screen, focused)
+          return risky(outgoing(screen, focused, field, held(field), `Press enter in "${focused}"`))
+        }
+        if (TEXT_FIELD.test(pressed.type) && BROWSER_WINDOW.test(focused)) {
+          return risky(`Press enter in ${describe(pressed)} (may submit the form)`)
+        }
+        return SAFE
+      }
+      if (HARMLESS_KEYS.has(keys)) return SAFE
+      return risky(`Press ${keys} in "${focused || "an unknown window"}" (a shortcut these rules do not know)`)
     }
     case "click": {
       const t = target(input.loc, input.label, screen)
@@ -584,11 +665,7 @@ export function assess(tool: string, input: Record<string, unknown>, screen: Scr
         ...asList(input.locs).map((loc) => target(loc, undefined, screen)),
         ...asList(input.labels).map((label) => target(undefined, label, screen)),
       ]
-      for (const t of targets) {
-        const verdict = clickVerdict(t, screen, "Select")
-        if (verdict.risky) return verdict
-      }
-      return SAFE
+      return batch(targets.map((t) => clickVerdict(t, screen, "Select")), "MultiSelect")
     }
     case "move": {
       if (!asBool(input.drag)) return SAFE
@@ -610,18 +687,25 @@ export function assess(tool: string, input: Record<string, unknown>, screen: Scr
       const where = t.kind === "element" ? ` into ${describe(t.element)}` : into ? ` into "${into}"` : ""
       const how = `Type "${text}" and press Enter${where}`
       if (TERMINAL_WINDOW.test(into)) return risky(`Run the command "${text.replace(/[\r\n]+$/, "")}" in "${into}"`)
-      const field = t.kind === "element" ? t.element : t.kind === "none" ? messageFieldIn(screen, into) : undefined
+      // Without a target the text goes to the focused field.
+      const focusedField = t.kind === "none" ? focusedElement(screen) : undefined
+      const field = t.kind === "element"
+        ? t.element
+        : focusedField !== undefined && TEXT_FIELD.test(focusedField.type)
+          ? focusedField
+          : t.kind === "none" ? messageFieldIn(screen, into) : undefined
       const sends = field === undefined
         ? MESSAGING_WINDOW.test(into)
         : !isSearchField(field) && (MESSAGING_WINDOW.test(into) || MESSAGE_FIELD.test(field.name))
       if (sends) {
-        // Type adds to what the field holds unless told to clear it first.
-        const typed = text.replace(/[\r\n]+$/, "")
-        const before = asBool(input.clear) ? "" : field?.value
-        const sent = before !== undefined ? before + typed : typed !== "" ? typed : undefined
-        return risky(outgoing(screen, into, field, sent, how))
+        const message = afterTyping(field, text.replace(/[\r\n]+$/, ""), input)
+        return risky(outgoing(screen, into, field, message, how))
       }
-      return riskyWord(text) ? risky(how) : SAFE
+      if (riskyWord(text)) return risky(how)
+      if (field !== undefined && TEXT_FIELD.test(field.type) && !isSearchField(field) && BROWSER_WINDOW.test(into)) {
+        return risky(`${how} (may submit the form)`)
+      }
+      return SAFE
     }
     case "multiedit": {
       // Clicks each field, then types without pressing Enter.
@@ -629,11 +713,7 @@ export function assess(tool: string, input: Record<string, unknown>, screen: Scr
         ...asList(input.locs).map((item) => target(asList(item).slice(0, 2), undefined, screen)),
         ...asList(input.labels).map((item) => target(undefined, asList(item)[0], screen)),
       ]
-      for (const t of targets) {
-        const click = clickBeforeTyping(t, screen)
-        if (click.risky) return click
-      }
-      return SAFE
+      return batch(targets.map((t) => clickBeforeTyping(t, screen)), "MultiEdit")
     }
     default:
       return risky(`Run ${tool}, a desktop tool these safety rules do not know`)
