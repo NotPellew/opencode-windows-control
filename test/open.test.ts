@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { planOpen, searchUrl } from "../src/open.ts"
+import { planOpen, resolveOpen, searchUrl } from "../src/open.ts"
 import { desktopPrompt } from "../src/prompt.ts"
 
 const EDGE = "C:/Edge/msedge.exe"
@@ -69,4 +69,23 @@ describe("desktopPrompt", () => {
     const sites = prompt.slice(prompt.indexOf("Site searches"))
     for (const part of ["Jira", "windows_Open", "query"]) expect(sites).toContain(part)
   })
+})
+
+describe("resolveOpen: options.inprivate opens every web page InPrivate", () => {
+  const searches = { Jira: "https://jira.example.org/?q={query}" }
+  const isFolder = (p: string) => folders.has(p)
+  const cases: [string, { target: string; query?: string; inprivate?: unknown }, boolean, readonly string[]][] = [
+    ["forced: a page the model asked to open normally opens InPrivate", { target: "https://example.org/", inprivate: false }, true, ["--inprivate", "https://example.org/"]],
+    ["forced: a site search opens InPrivate", { target: "Jira", query: "Drucker" }, true, ["--inprivate", "https://jira.example.org/?q=Drucker"]],
+    ["forced: Edge itself opens InPrivate", { target: "Edge" }, true, ["--inprivate"]],
+    ["forced: a folder is not a web page", { target: "C:\\Temp\\eval" }, true, ["C:\\Temp\\eval"]],
+    ["not forced: the model's choice holds", { target: "https://example.org/", inprivate: true }, false, ["--inprivate", "https://example.org/"]],
+    ["not forced, not asked: a normal window", { target: "https://example.org/" }, false, ["https://example.org/"]],
+  ]
+  for (const [name, request, forced, args] of cases) {
+    test(name, () => {
+      const plan = resolveOpen(request, { searches, inprivate: forced }, EDGE, isFolder)
+      expect(plan.ok && plan.args).toEqual(args)
+    })
+  }
 })

@@ -19,7 +19,7 @@ import {
   type CompanionState,
 } from "./gate.ts"
 import { compactView, openedWindow, windowList } from "./view.ts"
-import { planOpen, searchUrl } from "./open.ts"
+import { resolveOpen } from "./open.ts"
 import { desktopPrompt } from "./prompt.ts"
 
 interface Options {
@@ -60,6 +60,8 @@ interface Options {
    * `{ "Jira": "https://jira.example.org/issues/?jql=text~%22{query}%22" }`.
    */
   searches?: Record<string, string>
+  /** Open every web page InPrivate, whatever the model asks; for demos. Default false. */
+  inprivate?: boolean
 }
 
 // The permission action that risky desktop calls are checked against.
@@ -330,13 +332,12 @@ export default {
             const companionAtStart = readCompanionState(statePath)
             const stopped = () => !stillCurrent(companionAtStart, readCompanionState(statePath), context.sessionID)
             const STOPPED_TEXT = { content: [{ type: "text", text: "Stopped: the person stopped or changed the request." }] }
-            let target = String(input.target ?? "")
-            if (typeof input.query === "string" && input.query.trim() !== "") {
-              const search = searchUrl(target, input.query, searches)
-              if (!search.ok) throw new Error(search.reason)
-              target = search.url
-            }
-            const plan = planOpen(target, input.inprivate === true, edge, isFolder)
+            const plan = resolveOpen(
+              { target: String(input.target ?? ""), query: input.query, inprivate: input.inprivate },
+              { searches, inprivate: options.inprivate === true },
+              edge,
+              isFolder,
+            )
             if (!plan.ok) throw new Error(plan.reason)
             const s = state(context.sessionID, context.agent, context.messageID)
             const look = async () => {
