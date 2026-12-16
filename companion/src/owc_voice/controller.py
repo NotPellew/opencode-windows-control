@@ -19,7 +19,7 @@ from enum import Enum
 
 import numpy as np
 
-from . import localintent, textrules
+from . import localintent, screen, textrules
 from .config import ModelRef
 from .i18n import T
 from .opencode import Event, OpenCodeClient
@@ -87,6 +87,7 @@ class _Utterance:
     consumed: bool = False  # a stop word ended it; drop the final text
     partial: str = ""
     local: list = field(default_factory=list)  # localintent.Intent already carried out
+    search: localintent.Intent | None = None  # the Jira search open for the final request
     metrics: Metrics = field(default_factory=Metrics)
 
 
@@ -109,8 +110,11 @@ class Controller:
         local: localintent.LocalActions | None = None,
         kill_desktop: Callable[[], object] = lambda: None,
         revive_desktop: Callable[[], object] = lambda: None,
+        snapshot: Callable[[], dict] | None = None,
     ) -> None:
         self.local = local
+        self._snapshot = snapshot  # Windows-MCP Snapshot, to show the model a search's results
+        self.screen_wait_s = 3.0  # how long a search's results may take to load
         self._kill_desktop = kill_desktop  # last resort when the stopped state cannot be written
         self._revive_desktop = revive_desktop  # undoes it before the next request
         self.oc = oc
@@ -459,7 +463,7 @@ class Controller:
                 self.phase = Phase.WORKING
                 self._pending_metrics = m
                 m.final_prompt = now
-                self._send(text, None)
+                self._send(text, None, utt.search)
             elif self.phase in (Phase.WORKING, Phase.APPROVAL, Phase.STARTING) and self.session_id:
                 follow = textrules.classify_follow_up(text)
                 log.info("follow-up while working: %s", follow.delivery.value)
@@ -482,7 +486,7 @@ class Controller:
                 self.answer = ""
                 self._pending_metrics = m
                 m.final_prompt = now
-                self._send(text, None)
+                self._send(text, None, utt.search)
         self._refresh()
 
     def _local_at_final(self, utt: _Utterance, text: str) -> str | None:
@@ -521,6 +525,7 @@ class Controller:
                     utt.metrics.local_action = time.monotonic()
                 self._run_local(jira)
                 done = [i for i in done if i is not early] + [jira]
+            utt.search = next(i for i in done if i.kind == "jira_search")
             # The search opened Edge anyway: the model hears only about the results page.
             done = [i for i in done if i.kind != "browser"]
         return "; ".join(i.context() for i in done)
@@ -570,7 +575,9 @@ class Controller:
 
         self._stopper.submit(self._safe, "local", go)
 
-    def _send(self, text: str, delivery: str | None) -> None:
+    def _send(self, text: str, delivery: str | None, search: localintent.Intent | None = None) -> None:
+        """Prompt the model on the network worker. With `search`, its results page goes along
+        once it has loaded (the model then needs no Snapshot); without it if it does not load."""
         run = self.run
         mode = self._mode
 
@@ -598,10 +605,20 @@ class Controller:
                     if not self._write_state(mode):
                         raise RuntimeError("state file not writable")
             self._revive_desktop()
+            prompt = text
+            if search is not None and self._snapshot is not None:
+                t0 = time.monotonic()
+                window = screen.wait_for_results(self._snapshot, search.target, current, self.screen_wait_s)
+                ms = int((time.monotonic() - t0) * 1000)
+                if window is not None:
+                    prompt = f"{text}\n\n{screen.prompt_block(window)}"
+                    log.info("screen added to the prompt after %d ms (%d characters)", ms, len(prompt) - len(text))
+                else:
+                    log.info("no results on screen after %d ms; the prompt goes without the screen", ms)
             with self._lock:
                 if not current():
                     return
-            self.oc.prompt(sid, text, delivery)
+            self.oc.prompt(sid, prompt, delivery)
 
         self._net.submit(self._safe, "prompt", go)
 

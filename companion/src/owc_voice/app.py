@@ -144,6 +144,14 @@ class App:
                 self.overlay.update(View(mic=T("off"), agent=T("failed"), agent_color="red", detail=str(e)[:300],
                                          buttons=(Button("quit", "Quit", "danger"),)))
 
+    def _snapshotter(self):
+        """Snapshot through a client of its own, so the takeover watcher and releases never wait for it.
+        Only where Snapshot does not take the desktop (not under the "strict" control policy)."""
+        if self.wm is None or self.settings.windows_mcp_policy == "strict":
+            return None
+        client = self.wm.watcher()
+        return lambda: client.call("Snapshot", {"use_vision": False}, timeout=5)
+
     def _start(self) -> None:
         from .audio import Listener, Microphone, SilenceWatch, WavFeeder
         from .controller import Controller
@@ -235,6 +243,7 @@ class App:
             session_idle_s=s.session_idle_minutes * 60, log_transcripts=s.log_transcripts, local=local,
             kill_desktop=self.wm.kill if self.wm else (lambda: None),
             revive_desktop=self.wm.revive if self.wm else (lambda: None),
+            snapshot=self._snapshotter(),
         )
         self.controller = c
         c.on_view = self.overlay.update if self.overlay else (lambda v: None)
