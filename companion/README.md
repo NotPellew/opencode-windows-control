@@ -26,7 +26,8 @@ Log: `%LOCALAPPDATA%\owc-voice\logs\owc-voice.log`.
 **Start, one step:** double-click `companion\demo.cmd`. It starts the local demo fixtures (Jira,
 chat, games on `http://127.0.0.1:8770/`) unless they already run, then the companion with the Jira
 search pointed at them and "open the chat / Teams / 2048 / Tic-Tac-Toe" mapped to the fixture pages.
-Extra options go to the companion, e.g. `demo.cmd --browser-arg=--inprivate`. Your own web apps go
+Web pages open in Edge InPrivate (`inprivate = true`, the default), so nothing lands in your normal
+Edge window. Extra options go to the companion, e.g. `demo.cmd --model …`. Your own web apps go
 in `config.toml` as `web_apps = { chat = "https://…" }`.
 
 **Reset, one step:** double-click `companion\reset.cmd`. It stops the companion, clears its run state
@@ -129,6 +130,7 @@ the ticket without looking first. Everything else goes to the model.
 
 ```toml
 model = "opencode-go/deepseek-v4.1-flash#low"  # the default; provider/model#variant, "" = OpenCode's default
+inprivate = true                   # web pages (the agent's and the companion's) open in Edge InPrivate
 language = "auto"                  # auto | de | en
 hotkey = "ctrl+alt+space"
 start_listening = true
@@ -140,7 +142,7 @@ input_device = ""                  # microphone name or index; empty = Windows d
 windows_mcp_consent_seconds = 1    # countdown before the AI takes the desktop after you used it
 windows_mcp_idle_seconds = 10.0    # Windows-MCP default; takeover by mouse or Ctrl+Alt+Shift+Backspace is unaffected
 jira_search_url = "http://127.0.0.1:8770/jira/?q={query}"  # the demo fixture (a real Jira search works too); also the agent's "Jira" site search
-browser_args = []                  # e.g. ["--inprivate"]
+browser_args = []                  # extra Edge arguments for the pages the companion opens itself
 remote_stream_url = ""             # opt-in: streaming ASR websocket, e.g. "ws://<host>:<port>/"; audio leaves the PC
 remote_phrases = ["Edge", "Jira", "Editor", "Notepad", "Downloads", "Stopp"]  # words to favour remotely
 remote_stt_url = ""                # opt-in: OpenAI-compatible transcription; audio leaves the PC
@@ -195,7 +197,7 @@ local demo fixtures and check their log. Start them first, from the repository r
 
 ```powershell
 uv run python fixtures/serve.py
-uv run --project companion owc-voice --wav-input --no-whisper --browser-arg=--inprivate `
+uv run --project companion owc-voice --wav-input --no-whisper `
   --jira-search-url "http://127.0.0.1:8770/jira/?q={query}" --scenario companion/scenarios/hero_jira.txt --report hero.json
 ```
 

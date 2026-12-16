@@ -41,6 +41,9 @@ class Settings:
     # Low reasoning makes the hero flow about twice as fast without losing accuracy.
     model: str = "opencode-go/deepseek-v4.1-flash#low"
     agent: str = "desktop"
+    # Web pages open in Edge InPrivate (the agent's and the companion's own), so nothing lands
+    # in your normal Edge window or its history.
+    inprivate: bool = True
     opencode_url: str = ""  # use an already running server instead of starting one (advanced)
     plugin_path: str = ""  # desktop plugin entry; empty = the plugin in this repository
     session_idle_minutes: float = 0.0  # 0 = one session for the whole run (the agent remembers earlier requests)
