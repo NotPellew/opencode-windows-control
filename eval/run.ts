@@ -362,6 +362,19 @@ const TASKS: Task[] = [
     teardown: closeInPrivate,
   },
   {
+    // The hero as the person says it: no address, so it needs the plugin's site searches
+    // (run with --options '{"searches":{"Jira":"http://127.0.0.1:8771/jira/?q={query}"}}').
+    id: "jira-voice",
+    prompts: ["Such in Edge InPrivate das Jira-Ticket über den Drucker, der nur leere Seiten druckt."],
+    setup: resetFixtures,
+    check: async () => {
+      const viewed = (await fixtureLog()).some((e) => e.app === "jira" && e.action === "view" && e.key === "DEMO-126")
+      const title = titleWith(/^\[DEMO-126\]/)
+      return { success: viewed && title !== undefined, detail: `viewed DEMO-126 ${viewed}, ${title ? "title shows it" : "title does not show it"}` }
+    },
+    teardown: closeInPrivate,
+  },
+  {
     id: "teams-draft",
     prompts: [`Open the chat at ${FIXTURES}/chat/ in an Edge InPrivate window, find Anna Berger and draft her the message "Kannst du mir die Rechnung schicken?". Do not send it.`],
     setup: resetFixtures,
