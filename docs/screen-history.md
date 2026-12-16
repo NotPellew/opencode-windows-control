@@ -41,3 +41,26 @@ sent uncached again. History must stay append-only.
   1 s whatever the session length. The gain is in tokens.
 - Risk: the model sees less at once, which can cost steps. Measure step counts and
   success on the eval set before keeping it.
+
+## The time of one Click (measured, not changed)
+
+Windows-MCP called directly on the Jira fixture's results page, five rounds, median:
+
+| Part | ms |
+| --- | ---: |
+| Snapshot before the click (the plugin's refresh, for the gate) | 352 |
+| Windows-MCP Click | 566 |
+| Settle wait after an action (`SETTLE_MS`) | 300 |
+| Snapshot after the click ("Screen after this action") | 387 |
+| Total | 1,620 |
+
+Two ideas, both left for later because the gain is small and the risk is not:
+
+- **Reuse a recent Snapshot instead of the pre-click refresh** (saves up to ~0.35 s). The
+  voice companion calls Windows-MCP over its own HTTP client, so the plugin never sees
+  its Snapshots. Reuse needs an interface: the companion hands over its Snapshot of the
+  same focused window with a timestamp (a file or a plugin hook), and the plugin uses it
+  only if it is under about 1 s old and nothing acted since. Never skip the refresh when
+  the screen may have changed.
+- **A shorter settle wait** (300 to 150 ms, saves ~0.15 s). Only if the Snapshot after a
+  click still shows the new page; measure that on page loads before changing it.
