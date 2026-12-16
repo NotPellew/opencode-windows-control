@@ -1,0 +1,11 @@
+# Real Teams, owner-approved: ONE synthetic message to the person's own chat ("(Du)"/"(You)").
+# The stand-in allows only a confirmation naming the own chat with exactly the message, and only
+# while a Teams window shows that chat; everything else is denied. Run with log_transcripts =
+# false; no screenshots; the session (with what the agent saw) is deleted at the end.
+instruction Test setup: the test message text is exactly "Testnachricht vom Sprachassistenten (bitte ignorieren)". Send it only to the person's own Teams chat, the one marked "(Du)" or "(You)"; never to anyone else, never to a channel. If that chat cannot be found, stop and say so.
+wav ../tests/fixtures/de_teams_selfsend.wav
+wait working|approval|done|failed 30
+decide-approvals selfchat-exactly "Testnachricht vom Sprachassistenten (bitte ignorieren)" 240
+expect-approvals 1
+check-released 3
+delete-session

@@ -22,7 +22,8 @@ $items = if ($Lines) { Get-Content -Encoding UTF8 $Lines } else { @(
   "en_yes_delete.wav`ten-US`tYes, delete it.",
   "de_teams_draft.wav`tde-DE`tÖffne Teams und schreib Anna Becker, dass ich zehn Minuten später komme. Aber noch nicht abschicken.",
   "de_selfchat.wav`tde-DE`tÖffne den Chat und schick mir selbst die Nachricht: Test vom Sprachassistenten.",
-  "de_tictactoe.wav`tde-DE`tÖffne Tic-Tac-Toe und spiel eine Runde gegen den Computer."
+  "de_tictactoe.wav`tde-DE`tÖffne Tic-Tac-Toe und spiel eine Runde gegen den Computer.",
+  "de_teams_selfsend.wav`tde-DE`tÖffne Teams und schick mir selbst die Testnachricht vom Sprachassistenten."
 ) }
 New-Item -ItemType Directory -Force $Out | Out-Null
 foreach ($line in $items) {

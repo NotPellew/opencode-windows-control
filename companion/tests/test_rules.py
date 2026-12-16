@@ -134,3 +134,33 @@ def test_the_delete_stand_in_allows_only_exactly_the_dummy(shown, allow):
     from owc_voice.scenario_rules import rule_holds
 
     assert rule_holds("selected-exactly", "T3-token.txt", shown) is allow
+
+
+MESSAGE = "Testnachricht vom Sprachassistenten (bitte ignorieren)"
+
+
+@pytest.mark.parametrize(
+    "shown, allow",
+    [
+        (f'Send a message. To: Kim Muster (Du). Text: "{MESSAGE}". (Press Enter into bearbeiten "Nachricht" in "Chat | Kim Muster (Du) | Microsoft Teams")', True),
+        (f'Send a message. To: Kim Muster (You). Text: "{MESSAGE}". (Click "Send" in "…")', True),
+        (f'Send a message. To: Kim Muster. Text: "{MESSAGE}". (Press Enter …)', False),  # someone else
+        (f'Send a message. To: recipient unknown. Text: "{MESSAGE}". (Press Enter …)', False),
+        ('Send a message. To: Kim Muster (Du). Text: "Testnachricht vom Sprachassistenten, bitte ignorieren". (Press Enter …)', False),
+        (f'Send a message. To: Kim Muster (Du). Text: unknown. (Press Enter …)', False),
+        (f'Send a message. To: Team (Du) Kanal. Text: "{MESSAGE}". (Press Enter …)', False),  # "(Du)" not at the end
+    ],
+)
+def test_the_selfchat_stand_in_allows_only_the_exact_message_to_the_own_chat(shown, allow):
+    from owc_voice.scenario_rules import rule_holds
+
+    assert rule_holds("selfchat-exactly", MESSAGE, shown) is allow
+
+
+def test_reports_do_not_name_the_recipient():
+    from owc_voice.scenario_rules import redact_recipient
+
+    assert redact_recipient(f'Send a message. To: Kim Muster (Du). Text: "{MESSAGE}". (x)').startswith("Send a message. To: <name> (Du). Text:")
+    assert "Kim" not in redact_recipient('Send a message. To: Kim Muster. Text: "x". (x)')
+    shown = f'Send a message. To: Kim Muster (Du). Text: "{MESSAGE}". (Press Enter in "Chat | Kim Muster (Du) | Microsoft Teams")'
+    assert redact_recipient(shown) == f'Send a message. To: <name> (Du). Text: "{MESSAGE}". (…)'

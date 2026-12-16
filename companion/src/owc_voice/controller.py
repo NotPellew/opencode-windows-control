@@ -680,7 +680,7 @@ class Controller:
             if self.phase is Phase.APPROVAL:
                 self.phase = Phase.WORKING
             epoch = self._stop_epoch
-        log.info("permission %s: %s", "allowed once" if allow else "denied", p.get("resources"))
+        log.info("permission %s: %s", "allowed once" if allow else "denied", p.get("resources") if self.log_transcripts else "…")
 
         def reply() -> None:
             with self._lock:
@@ -703,7 +703,7 @@ class Controller:
             if p.get("id") in self._released_for:
                 self.permission = self._held_permissions.pop(i)
                 self.phase = Phase.APPROVAL
-                log.info("approval shown: %s", self._permission_text(self.permission))
+                log.info("approval shown: %s", self._permission_text(self.permission) if self.log_transcripts else "…")
                 return
 
     def _release_for(self, pid: str) -> None:

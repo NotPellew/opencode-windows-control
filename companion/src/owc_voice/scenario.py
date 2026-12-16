@@ -53,6 +53,7 @@ from pathlib import Path
 
 from .controller import Phase
 from .scenario_rules import read_only_listing as _read_only_listing
+from .scenario_rules import redact_recipient
 from .scenario_rules import rule_holds as _rule_holds
 
 log = logging.getLogger(__name__)
@@ -81,6 +82,8 @@ class _INPUT(ctypes.Structure):
 user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(_INPUT), ctypes.c_int]
 user32.GetSystemMetrics.argtypes = [ctypes.c_int]
 user32.GetForegroundWindow.restype = wintypes.HWND
+user32.IsWindowVisible.argtypes = [wintypes.HWND]
+user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 
 
 def _send(inputs: list[_INPUT]) -> None:
@@ -115,7 +118,10 @@ def run_scenario(app, path: Path) -> dict:
         line = raw.split("#", 1)[0].strip() if not raw.strip().startswith("instruction") else raw.strip()
         if not line:
             continue
-        cmd, *rest = shlex.split(line, posix=True)
+        if line.startswith("instruction "):
+            cmd, rest = "instruction", [line.removeprefix("instruction ").strip()]  # free text, taken as is
+        else:
+            cmd, *rest = shlex.split(line, posix=True)
         t0 = time.monotonic()
         entry: dict = {"line": lineno, "step": line, "at_s": round(t0 - t_start, 2)}
         try:
@@ -135,6 +141,23 @@ def run_scenario(app, path: Path) -> dict:
     result.update(ok=ok, metrics=c.metrics if c else [], tokens=c.tokens if c else {}, stops=c.stop_log if c else [],
                   injected_allow_ignored=app.overlay.injected_allow_ignored if app.overlay else None)
     return result
+
+
+def _selfchat_on_screen() -> bool:
+    """Whether a visible window title names the person's own chat ("(Du)" / "(You)")."""
+    found = []
+    proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def each(hwnd, _):
+        if user32.IsWindowVisible(hwnd):
+            buf = ctypes.create_unicode_buffer(512)
+            user32.GetWindowTextW(hwnd, buf, 512)
+            if re.search(r"\((?:Du|You)\)", buf.value) and "Teams" in buf.value:
+                found.append(True)
+        return True
+
+    user32.EnumWindows(proc(each), 0)
+    return bool(found)
 
 
 def _fixture_log(app) -> list[dict]:
@@ -245,12 +268,22 @@ def _step(app, c, cmd: str, rest: list[str], base: Path, marks: dict) -> tuple[b
                 log.info("scenario allows a read-only listing: %s", shown)
             else:
                 verdict = _rule_holds(rule, arg, shown)
+                if verdict and rule == "selfchat-exactly":
+                    # Check the destination on screen right before allowing: the chat app's
+                    # window must show the person's own chat.
+                    verdict = _selfchat_on_screen()
+                    log.info("scenario: self-chat %s on screen", "shown" if verdict else "NOT shown")
+                shown = redact_recipient(shown)
                 decisions.append(f"{'ALLOW' if verdict else 'DENY'}: {shown}")
                 log.info("scenario %s: %s", "allows" if verdict else "DENIES", shown)
             c.answer_permission(verdict, injected=False, request_id=str(p.get("id", "")))
             _wait(lambda: c.permission is None or c.permission.get("id") != p.get("id"), 5)
         marks["_approvals"] = len(decisions)
         return True, f"phase={c.phase.value}; approvals={decisions}; answer={c.answer[:300]!r}"
+    if cmd == "delete-session":
+        sid = c.session_id
+        c.oc.delete_session(sid)
+        return True, "session deleted"
     if cmd == "expect-approvals":
         n = marks.get("_approvals", 0)
         return n == int(rest[0]), f"approvals={n}"

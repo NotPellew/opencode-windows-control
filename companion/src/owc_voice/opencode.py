@@ -240,6 +240,12 @@ class OpenCodeClient:
         self._json(self._http.post(f"/api/session/{session_id}/prompt", json=body))
         return msg_id
 
+    def delete_session(self, session_id: str) -> None:
+        """Delete a session and what it stored (messages, tool results)."""
+        r = self._http.delete(f"/api/session/{session_id}")
+        if r.status_code >= 400:
+            raise RuntimeError(f"delete session: HTTP {r.status_code}")
+
     def interrupt(self, session_id: str) -> bool:
         r = self._fast.post(f"/api/session/{session_id}/interrupt", params={"resume": "false"})
         return bool((self._json(r) or {}).get("interrupted"))
